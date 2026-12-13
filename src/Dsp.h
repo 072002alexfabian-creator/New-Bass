@@ -1,0 +1,243 @@
+#pragma once
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <vector>
+
+namespace bob
+{
+constexpr float pi = 3.14159265358979f;
+
+struct Params
+{
+    float punch, grosor, wave, lp, hp, chorus;                       // controles visibles
+    float unison, detune, sub, cutoff, reso, envAmt, decay, sustain, release, glide; // del preset
+};
+
+inline float polyBlep (float t, float dt)
+{
+    if (t < dt)        { t /= dt;           return t + t - t * t - 1.0f; }
+    if (t > 1.0f - dt) { t = (t - 1.0f) / dt; return t * t + t + t + 1.0f; }
+    return 0.0f;
+}
+
+inline float pulse (float p, float dt, float width)
+{
+    float v = p < width ? 1.0f : -1.0f;
+    v += polyBlep (p, dt);
+    float q = p - width; if (q < 0) q += 1.0f;
+    v -= polyBlep (q, dt);
+    return v - (2.0f * width - 1.0f);
+}
+
+// 0 = seno, 0.25 = triangular, 0.5 = sierra, 0.75 = cuadrada, 1 = pulso
+inline float shape (int i, float p, float dt)
+{
+    switch (i)
+    {
+        case 0:  return std::sin (2.0f * pi * p);
+        case 1:  return p < 0.25f ? 4.0f * p : p < 0.75f ? 2.0f - 4.0f * p : 4.0f * p - 4.0f;
+        case 2:  return 2.0f * p - 1.0f - polyBlep (p, dt);
+        case 3:  return 0.8f * pulse (p, dt, 0.5f);
+        default: return 0.8f * pulse (p, dt, 0.2f);
+    }
+}
+
+inline float morph (float wave, float p, float dt)
+{
+    const float x = std::clamp (wave, 0.0f, 1.0f) * 4.0f;
+    const int i = std::min (3, (int) x);
+    const float f = x - (float) i;
+    return shape (i, p, dt) * (1.0f - f) + shape (i + 1, p, dt) * f;
+}
+
+// Filtro de estado variable (estable al modularlo)
+struct Svf
+{
+    float a = 0, b = 0;
+    float process (float in, float g, float k, bool high)
+    {
+        const float hpOut = (in - (k + g) * a - b) / (1.0f + g * (g + k));
+        const float v1 = g * hpOut, bp = v1 + a;  a = bp + v1;
+        const float v2 = g * bp,    lpOut = v2 + b; b = lpOut + v2;
+        return high ? hpOut : lpOut;
+    }
+};
+
+struct OnePole
+{
+    float s = 0;
+    float low (float in, float g)
+    {
+        const float v = (in - s) * g / (1.0f + g), out = v + s;
+        s = out + v;
+        return out;
+    }
+};
+
+// Butterworth de 3er orden = 18 dB/oct
+struct Filter18
+{
+    OnePole one; Svf two;
+    float process (float in, float g, bool high)
+    {
+        const float low = one.low (in, g);
+        return two.process (high ? in - low : low, g, 1.0f, high);
+    }
+};
+
+class Engine
+{
+public:
+    static constexpr int maxUnison = 5;
+
+    void prepare (double rate)
+    {
+        sr = (float) rate;
+        delayL.assign ((size_t) (sr * 0.02f) + 4, 0.0f);
+        delayR = delayL;
+        reset();
+    }
+
+    void reset()
+    {
+        held = 0; gate = false; amp = fenv = penv = click = 0; stage = 0;
+        freq = target = 55.0f;
+        for (int i = 0; i < maxUnison; ++i) phase[(size_t) i] = 0.17f * (float) i;
+        subPhase = 0; ladder = {}; lpF = {}; hpF = {}; lows = {}; bbdL = {}; bbdR = {}; wetHpL = {}; wetHpR = {};
+        std::fill (delayL.begin(), delayL.end(), 0.0f);
+        std::fill (delayR.begin(), delayR.end(), 0.0f);
+    }
+
+    void noteOn (int note, float velocity)
+    {
+        remove (note);
+        const bool legato = held > 0;
+        if (held == (int) stack.size()) remove (stack[0]);
+        stack[(size_t) held++] = note;
+        target = hz (note);
+        gate = true;
+        vel = 0.6f + 0.4f * velocity;
+        if (! legato || glideTime < 0.005f)
+        {
+            freq = target;
+            stage = 1; fenv = penv = click = 1.0f;
+        }
+    }
+
+    void noteOff (int note)
+    {
+        remove (note);
+        if (held > 0) target = hz (stack[(size_t) held - 1]);
+        else { gate = false; stage = 0; }
+    }
+
+    void allOff() { held = 0; gate = false; stage = 0; }
+
+    void render (float* left, float* right, int n, const Params& p)
+    {
+        glideTime = p.glide;
+        const int voices = std::clamp ((int) std::lround (p.unison), 1, maxUnison);
+        const float glide = p.glide < 0.005f ? 1.0f : 1.0f - std::exp (-1.0f / (p.glide * sr));
+        const float aUp   = 1.0f - std::exp (-1.0f / (0.0015f * sr));
+        const float aDec  = 1.0f - std::exp (-1.0f / (std::max (0.02f, p.decay) * sr));
+        const float aRel  = 1.0f - std::exp (-1.0f / (std::max (0.01f, p.release) * sr));
+        const float pDec  = std::exp (-1.0f / (0.022f * sr));
+        const float cDec  = std::exp (-1.0f / (0.004f * sr));
+        const float fDec  = std::exp (-1.0f / (std::max (0.02f, p.decay * 0.7f) * sr));
+        const float gHp   = coeff (p.hp), gLp = coeff (p.lp);
+        const float gShelf = coeff (160.0f), gBbd = coeff (8500.0f), gWet = coeff (180.0f);
+        const float drive = 1.0f + 2.2f * p.grosor;
+        const float rate  = 0.513f + 0.35f * p.chorus;   // Juno: I = 0.513 Hz, II = 0.863 Hz
+
+        float ratio[maxUnison], norm = 1.0f / std::sqrt ((float) voices);
+        for (int v = 0; v < voices; ++v)
+        {
+            const float spread = voices == 1 ? 0.0f : 2.0f * (float) v / (float) (voices - 1) - 1.0f;
+            ratio[v] = std::pow (2.0f, spread * p.detune / 1200.0f);
+        }
+
+        for (int s = 0; s < n; ++s)
+        {
+            freq += (target - freq) * glide;
+
+            if (stage == 1)      { amp += (1.05f - amp) * aUp; if (amp >= 1.0f) stage = 2; }
+            else if (stage == 2) amp += (p.sustain - amp) * aDec;
+            else                 amp += (0.0f - amp) * aRel;
+
+            const float f = freq * (1.0f + p.punch * 3.0f * penv);
+            float osc = 0;
+            for (int v = 0; v < voices; ++v)
+            {
+                const float dt = std::min (0.45f, f * ratio[v] / sr);
+                auto& ph = phase[(size_t) v];
+                osc += morph (p.wave, ph, dt);
+                ph += dt; if (ph >= 1.0f) ph -= 1.0f;
+            }
+            subPhase += f * 0.5f / sr; if (subPhase >= 1.0f) subPhase -= 1.0f;
+            const float sub = std::sin (2.0f * pi * subPhase) * p.sub;
+
+            const float cut = p.cutoff * std::pow (2.0f, (p.envAmt + 1.5f * p.punch) * fenv);
+            float x = ladder.process (osc * norm, coeff (cut), 2.0f - 1.8f * p.reso, false);
+            x += sub + click * p.punch * 0.5f * std::sin (2.0f * pi * phase[0] * 6.0f);
+            x *= amp * vel * (1.0f + 0.9f * p.punch * penv);
+            penv *= pDec; click *= cDec; fenv *= fDec;
+
+            // Grosor: realce de graves + saturacion suave tipo cinta
+            x += lows.low (x, gShelf) * p.grosor * 0.8f;
+            const float sat = (std::tanh (drive * x + 0.12f) - std::tanh (0.12f)) / std::tanh (drive);
+            x += (sat - x) * (0.15f + 0.45f * p.grosor);
+
+            x = hpF.process (x, gHp, true);
+            x = lpF.process (x, gLp, false);
+
+            // Chorus: retardo BBD con LFO triangular invertido en cada lado
+            lfo += rate / sr; if (lfo >= 1.0f) lfo -= 1.0f;
+            const float tri = lfo < 0.5f ? 4.0f * lfo - 1.0f : 3.0f - 4.0f * lfo;
+            delayL[write] = delayR[write] = x;
+            float wl = bbdL.low (read (delayL, (3.5f + 1.85f * tri) * 0.001f * sr), gBbd);
+            float wr = bbdR.low (read (delayR, (3.5f - 1.85f * tri) * 0.001f * sr), gBbd);
+            wl -= wetHpL.low (wl, gWet);   // los graves quedan en mono
+            wr -= wetHpR.low (wr, gWet);
+            write = (write + 1) % delayL.size();
+
+            const float m = p.chorus * 0.8f;
+            left[s]  = std::tanh ((x + wl * m) * 0.9f) * 0.8f;
+            right[s] = std::tanh ((x + wr * m) * 0.9f) * 0.8f;
+        }
+    }
+
+private:
+    static float hz (int note) { return 440.0f * std::pow (2.0f, (float) (note - 69) / 12.0f); }
+    float coeff (float f) const { return std::tan (pi * std::clamp (f, 10.0f, sr * 0.45f) / sr); }
+
+    float read (const std::vector<float>& d, float samples) const
+    {
+        float pos = (float) write - samples;
+        if (pos < 0) pos += (float) d.size();
+        const size_t i = (size_t) pos % d.size();
+        const float f = pos - std::floor (pos);
+        return d[i] + (d[(i + 1) % d.size()] - d[i]) * f;
+    }
+
+    void remove (int note)
+    {
+        int w = 0;
+        for (int i = 0; i < held; ++i)
+            if (stack[(size_t) i] != note) stack[(size_t) w++] = stack[(size_t) i];
+        held = w;
+    }
+
+    float sr = 44100, freq = 55, target = 55, vel = 1, amp = 0, fenv = 0, penv = 0, click = 0;
+    float subPhase = 0, lfo = 0, glideTime = 0;
+    int stage = 0, held = 0;
+    bool gate = false;
+    size_t write = 0;
+    std::array<int, 16> stack {};
+    std::array<float, maxUnison> phase {};
+    Svf ladder;
+    Filter18 lpF, hpF;
+    OnePole lows, bbdL, bbdR, wetHpL, wetHpR;
+    std::vector<float> delayL, delayR;
+};
+}

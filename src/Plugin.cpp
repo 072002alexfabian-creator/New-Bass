@@ -1,0 +1,757 @@
+#include "Plugin.h"
+#include <BinaryData.h>
+
+namespace
+{
+struct Spec { const char* id; const char* name; float lo, hi, skewMid; };
+// mismo orden que bob::Params
+const Spec specs[16] = {
+    {"punch","Punch",0,1,0}, {"grosor","Grosor",0,1,0}, {"wave","Onda",0,1,0},
+    {"lp","LP",60,18000,1200}, {"hp","HP",20,1000,120}, {"chorus","Chorus",0,1,0},
+    {"unison","Voces",1,5,0}, {"detune","Desafinado",0,50,0}, {"sub","Sub",0,1,0},
+    {"cutoff","Filtro",60,8000,700}, {"reso","Resonancia",0,0.9f,0}, {"envamt","Env filtro",0,5,0},
+    {"decay","Decay",0.02f,2,0.3f}, {"sustain","Sustain",0,1,0}, {"release","Release",0.01f,2,0.2f},
+    {"glide","Glide",0,0.3f,0}
+};
+
+float presetValue (int preset, int i)
+{
+    return reinterpret_cast<const float*> (&bob::presets[preset].p)[i];
+}
+
+juce::AudioProcessorValueTreeState::ParameterLayout layout()
+{
+    juce::AudioProcessorValueTreeState::ParameterLayout l;
+    for (int i = 0; i < 16; ++i)
+    {
+        juce::NormalisableRange<float> r (specs[i].lo, specs[i].hi);
+        if (specs[i].skewMid > 0) r.setSkewForCentre (specs[i].skewMid);
+        l.add (std::make_unique<juce::AudioParameterFloat> (juce::ParameterID { specs[i].id, 1 },
+                                                            specs[i].name, r, presetValue (0, i)));
+    }
+    return l;
+}
+}
+
+BobBass::BobBass()
+    : AudioProcessor (BusesProperties().withOutput ("Output", juce::AudioChannelSet::stereo(), true)),
+      apvts (*this, nullptr, "BOB", layout())
+{
+    for (int i = 0; i < 16; ++i) raw[(size_t) i] = apvts.getRawParameterValue (specs[i].id);
+}
+
+void BobBass::setCurrentProgram (int index)
+{
+    index = juce::jlimit (0, bob::numPresets - 1, index);
+    if (index == program.load()) return;   // no pisar los ajustes del usuario
+    program = index;
+    for (int i = 0; i < 16; ++i)
+    {
+        auto* p = apvts.getParameter (specs[i].id);
+        p->setValueNotifyingHost (p->convertTo0to1 (presetValue (index, i)));
+    }
+}
+
+void BobBass::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi)
+{
+    juce::ScopedNoDenormals noDenormals;
+    const int n = buffer.getNumSamples();
+    keys.processNextMidiBuffer (midi, 0, n, true);
+    buffer.clear();
+
+    bob::Params p;
+    auto* values = reinterpret_cast<float*> (&p);
+    for (int i = 0; i < 16; ++i) values[i] = raw[(size_t) i]->load();
+
+    auto* l = buffer.getWritePointer (0);
+    auto* r = buffer.getWritePointer (1);
+    int pos = 0;
+    for (const auto meta : midi)
+    {
+        const int at = juce::jlimit (pos, n, meta.samplePosition);
+        engine.render (l + pos, r + pos, at - pos, p);
+        pos = at;
+        const auto m = meta.getMessage();
+        if (m.isNoteOn())       { engine.noteOn (m.getNoteNumber(), m.getFloatVelocity()); lastNote = m.getNoteNumber(); }
+        else if (m.isNoteOff()) engine.noteOff (m.getNoteNumber());
+        else if (m.isAllNotesOff() || m.isAllSoundOff()) engine.allOff();
+    }
+    engine.render (l + pos, r + pos, n - pos, p);
+    level = juce::jmax (level.load(), buffer.getMagnitude (0, n));
+}
+
+void BobBass::getStateInformation (juce::MemoryBlock& data)
+{
+    auto state = apvts.copyState();
+    state.setProperty ("program", program.load(), nullptr);
+    state.setProperty ("theme", theme.load(), nullptr);
+    state.setProperty ("half", half.load(), nullptr);
+    if (auto xml = state.createXml()) copyXmlToBinary (*xml, data);
+}
+
+void BobBass::setStateInformation (const void* data, int size)
+{
+    if (auto xml = getXmlFromBinary (data, size))
+    {
+        auto state = juce::ValueTree::fromXml (*xml);
+        if (! state.hasType (apvts.state.getType())) return;
+        program = juce::jlimit (0, bob::numPresets - 1, (int) state.getProperty ("program", 0));
+        theme = juce::jlimit (0, 3, (int) state.getProperty ("theme", 0));
+        half = (int) state.getProperty ("half", 0) != 0 ? 1 : 0;
+        apvts.replaceState (state);
+    }
+}
+
+//==============================================================================
+namespace
+{
+struct Theme { const char* name; juce::uint32 bg, panel, ink, accent, accent2; };
+const Theme themes[] = {
+    { "PLOMO",  0xff666b73, 0xff4b5058, 0xfff6f4ee, 0xffffd166, 0xffff8f6b },
+    { "NEGRO",  0xff222224, 0xff161618, 0xffeeebe3, 0xfff08aa0, 0xff9fa8ff },
+    { "CUADROS", 0xfffaf4d0, 0xfffffbe6, 0xff2b1d12, 0xffc85a00, 0xff2f6fb0 },
+    { "MARINO",  0xff0d203a, 0xff081528, 0xfffaf4d0, 0xfff6cf80, 0xffff8a70 } };
+constexpr int numThemes = (int) (sizeof (themes) / sizeof (themes[0]));
+
+juce::Typeface::Ptr dinFace()
+{
+    static auto face = juce::Typeface::createSystemTypefaceFor (BinaryData::DDINCondensedBold_ttf,
+                                                                (size_t) BinaryData::DDINCondensedBold_ttfSize);
+    return face;
+}
+
+juce::Font din (float height) { return juce::Font (juce::FontOptions (dinFace()).withHeight (height)); }
+
+// Trazo "a mano": linea partida en tramos con un temblor fijo (no cambia al redibujar)
+void sketch (juce::Graphics& g, std::initializer_list<juce::Point<float>> pts, float width = 1.8f, bool close = false)
+{
+    std::vector<juce::Point<float>> v (pts);
+    if (close && ! v.empty()) v.push_back (v.front());
+    juce::Random rnd ((juce::int64) (v.front().x * 31 + v.front().y * 977 + (float) v.size()));
+    auto jit = [&rnd] { return rnd.nextFloat() * 1.8f - 0.9f; };
+    for (int pass = 0; pass < 2; ++pass)
+    {
+        juce::Path path;
+        path.startNewSubPath (v[0].translated (jit(), jit()));
+        for (size_t i = 1; i < v.size(); ++i)
+        {
+            const int parts = juce::jmax (1, (int) (v[i].getDistanceFrom (v[i - 1]) / 18.0f));
+            for (int k = 1; k <= parts; ++k)
+                path.lineTo ((v[i - 1] + (v[i] - v[i - 1]) * ((float) k / (float) parts)).translated (jit(), jit()));
+        }
+        g.strokePath (path, juce::PathStrokeType (pass == 0 ? width : width * 0.45f));
+    }
+}
+
+void sketchBox (juce::Graphics& g, juce::Rectangle<float> r, float width = 1.8f)
+{
+    sketch (g, { r.getTopLeft(), r.getTopRight(), r.getBottomRight(), r.getBottomLeft() }, width, true);
+}
+
+void sketchOval (juce::Graphics& g, float cx, float cy, float rx, float ry, float width = 1.6f)
+{
+    juce::Random rnd ((juce::int64) (cx * 13 + cy * 7 + rx));
+    juce::Path p;
+    for (int i = 0; i <= 34; ++i)
+    {
+        const float a = juce::MathConstants<float>::twoPi * (float) i / 32.0f, j = rnd.nextFloat() * 1.6f - 0.8f;
+        const juce::Point<float> q (cx + (rx + j) * std::cos (a), cy + (ry + j) * std::sin (a));
+        if (i == 0) p.startNewSubPath (q); else p.lineTo (q);
+    }
+    g.strokePath (p, juce::PathStrokeType (width));
+}
+
+// un color distinto para cada una de las 12 notas
+juce::Colour noteColour (int note) { return juce::Colour::fromHSV ((float) ((note * 7) % 12) / 12.0f, 0.72f, 0.98f, 1.0f); }
+
+// Contorno irregular, como papel rasgado a mano
+juce::Path tornPath (juce::Rectangle<float> r, float inset, float rough, juce::Random& rnd)
+{
+    const auto in = r.reduced (inset);
+    const juce::Point<float> c[5] = { in.getTopLeft(), in.getTopRight(), in.getBottomRight(),
+                                      in.getBottomLeft(), in.getTopLeft() };
+    juce::Path p;
+    p.startNewSubPath (c[0]);
+    for (int side = 0; side < 4; ++side)
+    {
+        const int parts = juce::jmax (2, (int) (c[side].getDistanceFrom (c[side + 1]) / 7.0f));
+        for (int i = 1; i <= parts; ++i)
+        {
+            auto q = c[side] + (c[side + 1] - c[side]) * ((float) i / (float) parts);
+            const float k = (rnd.nextFloat() - 0.5f) * rough * (rnd.nextInt (9) == 0 ? 2.2f : 1.0f);
+            p.lineTo (side % 2 == 0 ? q.translated (0, k) : q.translated (k, 0));
+        }
+    }
+    p.closeSubPath();
+    return p;
+}
+
+// Marco de papel rasgado: borde exterior recto y borde interior irregular
+void tornFrame (juce::Graphics& g, juce::Rectangle<float> r, float thick, juce::Colour paper)
+{
+    juce::Random rnd ((juce::int64) (r.getWidth() * 7 + r.getHeight()));
+    auto ring = [&] (float inset, float rough, juce::Colour colour)
+    {
+        juce::Path p = tornPath (r, inset, rough, rnd);
+        p.addRectangle (r);
+        p.setUsingNonZeroWinding (false);
+        g.setColour (colour);
+        g.fillPath (p);
+    };
+    ring (thick + 2.5f, 4.0f, juce::Colours::black.withAlpha (0.28f));          // sombra
+    ring (thick + 0.8f, 3.5f, paper.interpolatedWith (juce::Colours::white, 0.7f)); // fibra
+    ring (thick - 1.2f, 3.5f, paper);
+}
+
+class Look : public juce::LookAndFeel_V4
+{
+public:
+    Theme t = themes[0];
+    int note = -1;                 // ultima nota tocada
+    juce::Colour paper() const
+    {
+        if (note >= 0) return noteColour (note);
+        const juce::String n (t.name);
+        return juce::Colour (n == "PLOMO" ? 0xffffd22e : n == "NEGRO" ? 0xfff08aa0
+                             : n == "CUADROS" ? 0xfff29a2e : 0xfff6cf80);
+    }
+
+    juce::Typeface::Ptr getTypefaceForFont (const juce::Font&) override { return dinFace(); }
+    juce::Font getComboBoxFont (juce::ComboBox&) override { return din (20.0f); }
+    juce::Font getPopupMenuFont() override { return din (19.0f); }
+    juce::Font getTextButtonFont (juce::TextButton&, int) override { return din (19.0f); }
+
+    void apply (const Theme& theme)
+    {
+        t = theme;
+        const juce::Colour ink (t.ink), panel (t.panel), accent (t.accent);
+        setColour (juce::ComboBox::textColourId, ink);
+        setColour (juce::ComboBox::arrowColourId, accent);
+        setColour (juce::PopupMenu::backgroundColourId, panel);
+        setColour (juce::PopupMenu::textColourId, ink);
+        setColour (juce::PopupMenu::headerTextColourId, accent);
+        setColour (juce::PopupMenu::highlightedBackgroundColourId, accent);
+        setColour (juce::PopupMenu::highlightedTextColourId, panel);
+        setColour (juce::TextButton::textColourOffId, ink);
+    }
+
+    void drawButtonBackground (juce::Graphics& g, juce::Button& b, const juce::Colour&, bool over, bool down) override
+    {
+        const auto r = b.getLocalBounds().toFloat().reduced (2);
+        g.setColour (juce::Colour (t.panel).brighter (down ? 0.2f : over ? 0.1f : 0.0f));
+        g.fillRect (r);
+        g.setColour (juce::Colour (t.ink));
+        sketchBox (g, r, 1.4f);
+    }
+
+    void drawComboBox (juce::Graphics& g, int w, int h, bool, int, int, int, int, juce::ComboBox&) override
+    {
+        const auto r = juce::Rectangle<int> (w, h).toFloat().reduced (2);
+        g.setColour (juce::Colour (t.panel)); g.fillRect (r);
+        g.setColour (juce::Colour (t.ink));   sketchBox (g, r, 1.4f);
+        g.setColour (juce::Colour (t.accent));
+        const float x = (float) w - 18, y = (float) h * 0.5f;
+        sketch (g, { { x - 6, y - 3 }, { x, y + 4 }, { x + 6, y - 3 } }, 2.2f);
+    }
+
+    // Perilla negra brillante con escala. El tamano decide si lleva numeros.
+    void drawRotarySlider (juce::Graphics& g, int x, int y, int w, int h, float pos,
+                           float start, float end, juce::Slider& s) override
+    {
+        const auto c = juce::Rectangle<int> (x, y, w, h).toFloat().getCentre();
+        const float R = 0.5f * (float) juce::jmin (w, h);
+        const juce::Colour ink (t.ink), accent (t.accent);
+        const bool numbers = R > 50;
+        const float tickR = R * (numbers ? 0.74f : 0.90f);
+        for (int i = 0; i <= 40; ++i)
+        {
+            const float f = (float) i / 40.0f, a = start + f * (end - start);
+            const bool major = i % (numbers ? 4 : 8) == 0;
+            g.setColour (f <= pos + 0.001f ? accent : ink.withAlpha (0.55f));
+            g.drawLine ({ c.getPointOnCircumference (tickR - (major ? R * 0.09f : R * 0.04f), a),
+                          c.getPointOnCircumference (tickR + R * 0.04f, a) }, major ? 2.4f : 1.2f);
+        }
+        if (numbers)
+        {
+            g.setColour (ink);
+            g.setFont (din (R * 0.23f));
+            for (int i = s.getName() == "wave" ? 11 : 0; i <= 10; i += 2)
+            {
+                const auto q = c.getPointOnCircumference (R * 0.89f, start + (float) i / 10.0f * (end - start));
+                g.drawText (juce::String (i), juce::Rectangle<float> (26, 18).withCentre (q), juce::Justification::centred);
+            }
+        }
+        const float k = R * (numbers ? 0.55f : 0.68f);
+        g.setColour (juce::Colours::black.withAlpha (0.45f));
+        g.fillEllipse (c.x - k * 1.04f, c.y - k * 0.9f, 2.08f * k, 2.08f * k);
+        g.setGradientFill (juce::ColourGradient (juce::Colour (0xff6a6a70), c.x - k * 0.6f, c.y - k,
+                                                 juce::Colour (0xff020203), c.x + k * 0.3f, c.y + k * 0.6f, false));
+        g.fillEllipse (c.x - k, c.y - k, 2 * k, 2 * k);
+        g.setGradientFill (juce::ColourGradient (juce::Colour (0xff2b2b30), c.x, c.y - k * 0.8f,
+                                                 juce::Colour (0xff08080a), c.x, c.y + k * 0.8f, false));
+        g.fillEllipse (c.x - k * 0.82f, c.y - k * 0.82f, 1.64f * k, 1.64f * k);
+        g.setColour (juce::Colours::white.withAlpha (0.22f));      // brillo
+        g.fillEllipse (c.x - k * 0.55f, c.y - k * 0.7f, k * 0.7f, k * 0.32f);
+        const float a = start + pos * (end - start);
+        g.setColour (juce::Colour (0xfff5eccb));
+        g.drawLine ({ c.getPointOnCircumference (k * 0.2f, a), c.getPointOnCircumference (k * 0.95f, a) },
+                    juce::jmax (2.2f, R * 0.055f));
+        g.setColour (ink.withAlpha (0.8f));
+        sketchOval (g, c.x, c.y, k + 3, k + 3, 1.1f);
+    }
+};
+
+// Pantalla central: anillo de puntos que late con el golpe del sonido
+class Screen : public juce::Component
+{
+public:
+    Screen (BobBass& p, Look& l) : proc (p), look (l) {}
+
+    float energy() const { return juce::jlimit (0.0f, 1.0f, smooth + kick); }
+
+    void tick()
+    {
+        const float now = juce::jmin (1.0f, proc.level.exchange (0.0f) * 1.4f);
+        const float punch = proc.apvts.getRawParameterValue ("punch")->load();
+        const float hit = juce::jmax (0.0f, now - smooth);
+        smooth += (now - smooth) * (now > smooth ? 0.7f : 0.15f);
+        kick = juce::jmax (kick * 0.82f, hit * (0.5f + punch));
+        spin += 0.01f + 0.03f * smooth;
+        repaint();
+    }
+
+    void paint (juce::Graphics& g) override
+    {
+        auto area = getLocalBounds().toFloat();
+        g.setColour (juce::Colour (0xff08090b));
+        g.fillRoundedRectangle (area, 14);
+        g.setColour (juce::Colour (0xffeeebe3));
+        tornFrame (g, area, 7.0f, look.paper());
+
+        const auto c = area.getCentre();
+        const float punch = proc.apvts.getRawParameterValue ("punch")->load();
+        const float max = juce::jmin (area.getWidth(), area.getHeight()) * 0.5f - 6;
+        const float base = max * juce::jmin (0.72f, 0.36f + 0.18f * smooth + 0.3f * kick);
+        const juce::Colour white (0xfff2f2f2), accent (look.t.accent);
+
+        g.setColour (white);
+        g.drawEllipse (c.x - base, c.y - base, 2 * base, 2 * base, 2.0f + 3.0f * smooth);
+
+        for (int i = 0; i < 72; ++i)
+        {
+            const float a = juce::MathConstants<float>::twoPi * (float) i / 72.0f;
+            const float wob = std::abs (std::sin (a * 5 + spin * 3) * std::sin (a * 3 - spin * 2));
+            const int dots = 1 + (int) ((max - base) / 5.0f * wob * juce::jmin (1.0f, smooth + kick * (1 + punch)));
+            for (int d = 0; d < dots; ++d)
+            {
+                const float r = base + 6 + (float) d * 5;
+                if (r > max) break;
+                const auto p = c.getPointOnCircumference (r, a);
+                const float s = 2.8f - 1.6f * (float) d / (float) juce::jmax (1, dots);
+                g.setColour ((d > 3 ? accent : white).withAlpha (0.9f - 0.5f * (float) d / (float) dots));
+                g.fillEllipse (p.x - s / 2, p.y - s / 2, s, s);
+            }
+        }
+    }
+
+private:
+    BobBass& proc;
+    Look& look;
+    float smooth = 0, kick = 0, spin = 0;
+};
+
+class Keys : public juce::MidiKeyboardComponent
+{
+public:
+    using juce::MidiKeyboardComponent::MidiKeyboardComponent;
+
+    void drawWhiteNote (int note, juce::Graphics& g, juce::Rectangle<float> area, bool down, bool over,
+                        juce::Colour line, juce::Colour text) override
+    {
+        juce::MidiKeyboardComponent::drawWhiteNote (note, g, area, false, over && ! down, line, text);
+        if (down) { g.setColour (noteColour (note).withAlpha (0.85f)); g.fillRect (area.reduced (1.0f, 0.0f)); }
+    }
+
+    void drawBlackNote (int note, juce::Graphics& g, juce::Rectangle<float> area, bool down, bool over,
+                        juce::Colour fill) override
+    {
+        juce::MidiKeyboardComponent::drawBlackNote (note, g, area, false, over && ! down, fill);
+        if (down) { g.setColour (noteColour (note)); g.fillRect (area.reduced (1.5f, 1.0f)); }
+    }
+};
+
+// Contenido fijo de 800 x 500; la ventana lo escala al 100% o 50%
+class Panel : public juce::Component
+{
+public:
+    Panel (BobBass& p, std::function<void()> resizeWindow)
+        : proc (p), onResize (std::move (resizeWindow)), screen (p, look),
+          keyboard (p.keys, juce::MidiKeyboardComponent::horizontalKeyboard)
+    {
+        setLookAndFeel (&look);
+        const char* ids[6] = { "punch", "wave", "grosor", "lp", "hp", "chorus" };
+        for (int i = 0; i < 6; ++i)
+        {
+            auto& s = knobs[(size_t) i];
+            s.setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag);
+            s.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
+            s.setRotaryParameters (juce::MathConstants<float>::pi * 1.25f, juce::MathConstants<float>::pi * 2.75f, true);
+            s.setName (ids[i]);
+            s.onValueChange = [this] { repaint(); };
+            addAndMakeVisible (s);
+            attach[(size_t) i] = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (p.apvts, ids[i], s);
+        }
+
+        for (int i = 0; i < bob::numPresets; ++i)
+        {
+            if (i == 0)  presets.addSectionHeading ("DEEP / TUBE / PLUCK / ELECTRO");
+            if (i == 25) presets.addSectionHeading ("REESE BASS");
+            presets.addItem (bob::presets[i].name, i + 1);
+        }
+        presets.onChange = [this] { proc.setCurrentProgram (presets.getSelectedId() - 1); };
+        prev.onClick = [this] { step (-1); };
+        next.onClick = [this] { step (1); };
+        themeButton.onClick = [this] { proc.theme = (proc.theme + 1) % numThemes; refresh(); };
+        sizeButton.onClick  = [this] { proc.half = 1 - proc.half; refresh(); onResize(); };
+        keyboard.setAvailableRange (24, 72);
+        keyboard.setKeyWidth (800.0f / 29.0f);
+        keyboard.setScrollButtonsVisible (false);
+
+        for (auto* c : std::initializer_list<juce::Component*> { &screen, &presets, &prev, &next, &themeButton, &sizeButton, &keyboard })
+            addAndMakeVisible (c);
+        setSize (800, 500);
+        refresh();
+    }
+
+    ~Panel() override { setLookAndFeel (nullptr); }
+
+    void tick()
+    {
+        screen.tick();
+        int note = proc.lastNote.load();
+        if (note >= 0 && ! proc.keys.isNoteOnForChannels (0xffff, note))
+            note = -1;
+        if (look.note != note)
+        {
+            look.note = note;
+            repaint();
+        }
+        for (auto r : { juce::Rectangle<int> (214, 135, 56, 130), juce::Rectangle<int> (530, 135, 56, 130),
+                        juce::Rectangle<int> (570, 330, 115, 104) })
+            repaint (r);
+        if (presets.getSelectedId() != proc.program + 1)
+            presets.setSelectedId (proc.program + 1, juce::dontSendNotification);
+    }
+
+    void refresh()
+    {
+        look.apply (themes[proc.theme]);
+        themeButton.setButtonText (themes[proc.theme].name);
+        sizeButton.setButtonText (proc.half != 0 ? "100%" : "50%");
+        presets.setSelectedId (proc.program + 1, juce::dontSendNotification);
+        sendLookAndFeelChange();
+        repaint();
+    }
+
+    void resized() override
+    {
+        prev.setBounds (210, 16, 34, 30);
+        presets.setBounds (250, 16, 300, 30);
+        next.setBounds (556, 16, 34, 30);
+        themeButton.setBounds (622, 16, 86, 30);
+        sizeButton.setBounds (720, 16, 62, 30);
+        screen.setBounds (270, 60, 260, 186);
+        knobs[0].setBounds (58, 148, 156, 156);     // punch
+        knobs[1].setBounds (340, 252, 120, 120);    // onda
+        knobs[2].setBounds (586, 148, 156, 156);    // grosor
+        knobs[3].setBounds (34, 336, 72, 72);       // LP (izquierda)
+        knobs[4].setBounds (694, 336, 72, 72);      // HP (derecha)
+        knobs[5].setBounds (496, 344, 62, 62);      // chorus
+        keyboard.setBounds (0, 440, 800, 60);
+    }
+
+    void paint (juce::Graphics& g) override
+    {
+        const juce::Colour bg (look.t.bg), ink (look.t.ink), accent (look.t.accent), accent2 (look.t.accent2);
+        g.setGradientFill (juce::ColourGradient (bg.brighter (0.06f), 0, 0, bg.darker (0.25f), 0, 440, false));
+        g.fillAll();
+
+        if (juce::String (look.t.name) == "CUADROS")
+        {
+            g.fillAll (bg);
+            g.setColour (juce::Colour (0x66f2b23e));
+            for (int x = 6; x < 800; x += 28) g.fillRect (x, 0, 12, 440);
+            for (int y = 6; y < 440; y += 28) g.fillRect (0, y, 800, 12);
+        }
+
+        juce::Random grain (7);                       // textura de pizarra
+        for (int i = 0; i < 2600; ++i)
+        {
+            g.setColour ((i % 2 ? ink : juce::Colours::black).withAlpha (0.07f));
+            g.fillRect (grain.nextFloat() * 800, grain.nextFloat() * 440, 1.6f, 1.6f);
+        }
+
+        g.setColour (ink.withAlpha (0.85f));
+        sketch (g, { { 14, 54 }, { 786, 54 } });
+
+        drawDoodles (g, ink, accent, accent2);
+        const float e = screen.energy();
+        const juce::Colour body (look.t.panel);
+        drawAntennaBot (g, 242.0f, 160.0f - 7.0f * e, e, ink, body, accent);
+        drawBoxBot     (g, 558.0f, 160.0f - 7.0f * e, e, ink, body, accent2);
+        drawBassBot    (g, 612.0f, 348.0f - 4.0f * e, e, ink, body, accent);
+
+        // titulo con sombra de color
+        g.setFont (din (42.0f));
+        g.setColour (accent2); g.drawText ("NEW BASS", 27, 13, 180, 40, juce::Justification::centredLeft);
+        g.setColour (ink);     g.drawText ("NEW BASS", 24, 10, 180, 40, juce::Justification::centredLeft);
+        g.setColour (accent);  sketch (g, { { 24, 48 }, { 80, 45 }, { 160, 49 } }, 2.0f);
+
+        auto label = [&] (const juce::String& text, int x, int y, int w, float size)
+        {
+            g.setFont (din (size));
+            g.setColour (ink);
+            g.drawText (text, x, y, w, (int) size + 2, juce::Justification::centred);
+        };
+        auto value = [&] (const juce::String& text, float cx, float y, float w)
+        {
+            const juce::Rectangle<float> r (cx - w / 2, y, w, 22);
+            g.setColour (juce::Colour (look.t.panel)); g.fillRect (r);
+            g.setColour (ink.withAlpha (0.8f));        sketchBox (g, r, 1.2f);
+            g.setFont (din (19.0f)); g.setColour (ink);
+            g.drawText (text, r, juce::Justification::centred);
+        };
+        auto ten = [this] (int i) { return juce::String (knobs[(size_t) i].getValue() * 10.0, 1); };
+        auto hz = [this] (int i)
+        {
+            const double v = knobs[(size_t) i].getValue();
+            return v >= 1000 ? juce::String (v / 1000.0, 1) + " kHz" : juce::String (juce::roundToInt (v)) + " Hz";
+        };
+
+        {
+            const juce::Rectangle<float> sheet (0, 0, 800, 440);
+            juce::Random rnd (21);
+            const auto edge = tornPath (sheet, 5.5f, 5.0f, rnd);
+            juce::Path outside = edge;
+            outside.addRectangle (sheet);
+            outside.setUsingNonZeroWinding (false);
+            g.setColour (juce::Colour (0xff121214));
+            g.fillPath (outside);
+            g.setColour (juce::Colour (0xfff7f2e4));
+            g.strokePath (edge, juce::PathStrokeType (2.2f));
+        }
+
+        label ("PUNCH", 60, 122, 152, 30);
+        label ("GROSOR", 588, 122, 152, 30);
+        value (ten (0), 136, 308, 62);
+        value (ten (2), 664, 308, 62);
+        label ("LP", 13, 362, 24, 22);      value (hz (3), 70, 406, 70);
+        label ("HP", 763, 362, 24, 22);    value (hz (4), 730, 406, 70);
+        label ("CHORUS", 487, 409, 80, 20);
+        g.setColour (accent);
+        sketch (g, { { 104, 154 - 2 }, { 168, 154 - 4 } }, 2.0f);
+        sketch (g, { { 628, 154 - 4 }, { 702, 154 - 2 } }, 2.0f);
+
+        // Dibujo de la onda actual, debajo de la perilla del medio
+        const float wave = (float) knobs[1].getValue();
+        const juce::Rectangle<float> box (352, 384, 96, 40);
+        g.setColour (juce::Colour (0xff08090b));
+        g.fillRect (box.expanded (8, 5));
+        g.setColour (juce::Colour (0xffeeebe3));
+        sketchBox (g, box.expanded (8, 5), 1.5f);
+        juce::Path path;
+        for (int i = 0; i <= 192; ++i)
+        {
+            const float ph = std::fmod ((float) i / 96.0f, 1.0f);
+            const float v = bob::morph (wave, ph, 0.0001f);
+            const float x = box.getX() + box.getWidth() * (float) i / 192.0f;
+            const float y = box.getCentreY() - v * box.getHeight() * 0.36f;
+            if (i == 0) path.startNewSubPath (x, y); else path.lineTo (x, y);
+        }
+        g.setColour (accent);
+        g.strokePath (path, juce::PathStrokeType (2.0f));
+    }
+
+private:
+    static void drawDoodles (juce::Graphics& g, juce::Colour ink, juce::Colour accent, juce::Colour accent2)
+    {
+        // dos valvulas de vacio (izquierda)
+        for (float x : { 62.0f, 112.0f })
+        {
+            g.setColour (ink);
+            sketch (g, { { x, 104 }, { x, 76 }, { x + 5, 66 }, { x + 17, 62 }, { x + 29, 66 }, { x + 34, 76 }, { x + 34, 104 } });
+            sketchBox (g, { x - 3, 104, 40, 9 });
+            for (float px : { 6.0f, 17.0f, 28.0f }) sketch (g, { { x + px, 113 }, { x + px, 119 } });
+            sketch (g, { { x + 10, 104 }, { x + 10, 84 }, { x + 24, 84 }, { x + 24, 104 } }, 1.1f);
+            g.setColour (accent2);
+            sketch (g, { { x + 10, 84 }, { x + 14, 76 }, { x + 17, 84 }, { x + 21, 76 }, { x + 24, 84 } }, 1.6f);
+        }
+        g.setColour (ink);
+        sketch (g, { { 146, 108 }, { 170, 108 }, { 182, 96 }, { 200, 112 }, { 226, 104 }, { 256, 104 } }, 1.4f); // cable
+        sketchBox (g, { 190, 62, 60, 20 }, 1.2f);
+        g.setFont (din (16.0f)); g.drawText ("TUBE", 190, 62, 60, 20, juce::Justification::centred);
+
+        // altavoz con ondas (derecha)
+        sketchBox (g, { 656, 62, 62, 60 });
+        sketchOval (g, 687, 98, 19, 19); sketchOval (g, 687, 98, 8, 8); sketchOval (g, 687, 71, 6, 6);
+        g.setColour (accent);
+        for (float d : { 0.0f, 10.0f, 20.0f })
+        {
+            sketch (g, { { 728 + d, 80 }, { 734 + d, 92 }, { 728 + d, 104 } }, 1.8f);
+            sketch (g, { { 646 - d, 80 }, { 640 - d, 92 }, { 646 - d, 104 } }, 1.8f);
+        }
+
+        // rayo, estrellas y notas
+        auto star = [&g] (float x, float y, float r)
+        {
+            sketch (g, { { x - r, y }, { x + r, y } }, 1.4f);
+            sketch (g, { { x, y - r }, { x, y + r } }, 1.4f);
+        };
+        g.setColour (accent2);
+        sketch (g, { { 246, 270 }, { 232, 296 }, { 244, 296 }, { 230, 326 }, { 260, 288 }, { 247, 288 }, { 258, 270 } }, 2.0f, true);
+        star (30, 76, 7); star (568, 76, 6); star (772, 140, 5); star (326, 340, 5);
+        g.setColour (ink);
+        sketchOval (g, 547, 289, 8, 6, 2.4f); sketch (g, { { 555, 289 }, { 555, 258 }, { 568, 268 } }, 2.4f);
+        star (44, 130, 4); star (764, 230, 7); star (300, 420, 4);
+
+        // cuerda de bajo vibrando
+        juce::Path string;
+        for (int i = 0; i <= 120; ++i)
+        {
+            const float x = 130.0f + (float) i * 1.5f;
+            const float y = 370.0f + 12.0f * std::sin ((float) i * 0.4f) * std::sin ((float) i / 120.0f * juce::MathConstants<float>::pi);
+            if (i == 0) string.startNewSubPath (x, y); else string.lineTo (x, y);
+        }
+        g.strokePath (string, juce::PathStrokeType (1.5f));
+        sketch (g, { { 130, 356 }, { 130, 384 } }, 3.0f); sketch (g, { { 310, 356 }, { 310, 384 } }, 3.0f);
+        g.setFont (din (16.0f)); g.drawText ("DEEP  /  TUBE  /  REESE", 130, 392, 180, 18, juce::Justification::centred);
+    }
+
+    static void part (juce::Graphics& g, juce::Rectangle<float> r, juce::Colour fill, juce::Colour ink, float corner = 4)
+    {
+        g.setColour (fill); g.fillRoundedRectangle (r, corner);
+        g.setColour (ink);  g.drawRoundedRectangle (r, corner, 2.0f);
+    }
+
+    static void eye (juce::Graphics& g, float x, float y, float r, float e, juce::Colour glow)
+    {
+        g.setColour (juce::Colour (0xff08090b)); g.fillEllipse (x - r, y - r, 2 * r, 2 * r);
+        const float p = r * (0.35f + 0.5f * e);
+        g.setColour (glow);                      g.fillEllipse (x - p, y - p, 2 * p, 2 * p);
+    }
+
+    // robot redondo: la antena brilla y los brazos suben con el golpe
+    static void drawAntennaBot (juce::Graphics& g, float cx, float y, float e,
+                                juce::Colour ink, juce::Colour body, juce::Colour glow)
+    {
+        g.setColour (ink);  sketch (g, { { cx, y + 12 }, { cx, y + 2 } });
+        g.setColour (glow); g.fillEllipse (cx - 4 - 2 * e, y - 6 - 2 * e, 8 + 4 * e, 8 + 4 * e);
+        part (g, { cx - 24, y + 22, 6, 14 }, body, ink, 2);
+        part (g, { cx + 18, y + 22, 6, 14 }, body, ink, 2);
+        part (g, { cx - 19, y + 12, 38, 32 }, body, ink, 11);
+        eye (g, cx - 8, y + 27, 6.5f, e, glow); eye (g, cx + 8, y + 27, 6.5f, e, glow);
+        part (g, { cx - 13, y + 48, 26, 28 }, body, ink, 7);
+        sketchOval (g, cx, y + 62, 6, 6);
+        sketch (g, { { cx - 13, y + 54 }, { cx - 23, y + 62 - 18 * e }, { cx - 20, y + 72 - 30 * e } }, 2.6f);
+        sketch (g, { { cx + 13, y + 54 }, { cx + 23, y + 62 - 18 * e }, { cx + 20, y + 72 - 30 * e } }, 2.6f);
+        for (float dx : { -7.0f, 7.0f })
+        {
+            sketch (g, { { cx + dx, y + 76 }, { cx + dx, y + 86 } }, 3.0f);
+            part (g, { cx + dx - 6, y + 86, 12, 6 }, body, ink, 3);
+        }
+    }
+
+    // robot cuadrado: la boca es un vumetro
+    static void drawBoxBot (juce::Graphics& g, float cx, float y, float e,
+                            juce::Colour ink, juce::Colour body, juce::Colour glow)
+    {
+        g.setColour (ink);  sketch (g, { { cx - 8, y + 8 }, { cx - 14, y - 3 } });
+        sketch (g, { { cx + 8, y + 8 }, { cx + 14, y - 3 } });
+        sketchOval (g, cx - 15, y - 5, 2.5f, 2.5f); sketchOval (g, cx + 15, y - 5, 2.5f, 2.5f);
+        part (g, { cx - 20, y + 8, 40, 36 }, body, ink, 3);
+        eye (g, cx - 9, y + 20, 5.5f, e, glow); eye (g, cx + 9, y + 20, 5.5f, e, glow);
+        for (int i = 0; i < 6; ++i)
+        {
+            const float h = 2.0f + 8.0f * e * std::abs (std::sin ((float) i * 1.9f + 1.0f));
+            g.setColour (ink); g.fillRect (cx - 15 + (float) i * 5.2f, y + 37 - h * 0.5f, 3.4f, h);
+        }
+        part (g, { cx - 17, y + 48, 34, 30 }, body, ink, 5);
+        g.setColour (ink);
+        for (int i = 0; i < 3; ++i) sketch (g, { { cx - 9, y + 56 + (float) i * 7 }, { cx + 9, y + 56 + (float) i * 7 } }, 1.4f);
+        sketch (g, { { cx - 17, y + 54 }, { cx - 24, y + 68 }, { cx - 21, y + 75 } }, 2.4f);
+        sketch (g, { { cx + 17, y + 54 }, { cx + 24, y + 68 }, { cx + 21, y + 75 } }, 2.4f);
+        for (float dx : { -9.0f, 9.0f })
+        {
+            sketch (g, { { cx + dx - 4, y + 78 }, { cx + dx - 4, y + 90 } }, 1.6f);
+            sketch (g, { { cx + dx + 4, y + 78 }, { cx + dx + 4, y + 90 } }, 1.6f);
+            sketch (g, { { cx + dx - 4, y + 84 }, { cx + dx + 4, y + 84 } }, 1.4f);
+            part (g, { cx + dx - 7, y + 90, 14, 5 }, body, ink, 2);
+        }
+    }
+
+    // robot bajista
+    static void drawBassBot (juce::Graphics& g, float cx, float y, float e,
+                             juce::Colour ink, juce::Colour body, juce::Colour glow)
+    {
+        g.setColour (ink); sketch (g, { { cx, y + 6 }, { cx + 6 * e, y - 6 } });
+        sketchOval (g, cx + 6 * e, y - 9, 3, 3);
+        part (g, { cx - 22, y + 6, 44, 30 }, body, ink, 8);
+        part (g, { cx - 29, y + 13, 7, 15 }, body, ink, 3);       // audifonos
+        part (g, { cx + 22, y + 13, 7, 15 }, body, ink, 3);
+        g.setColour (ink); sketch (g, { { cx - 26, y + 13 }, { cx - 18, y + 3 }, { cx + 18, y + 3 }, { cx + 26, y + 13 } }, 2.4f);
+        eye (g, cx - 9, y + 19, 5.5f, e, glow); eye (g, cx + 9, y + 19, 5.5f, e, glow);
+        g.setColour (ink); sketch (g, { { cx - 8, y + 30 }, { cx, y + 32 + 3 * e }, { cx + 8, y + 30 } }, 1.8f);
+        part (g, { cx - 16, y + 39, 32, 28 }, body, ink, 6);
+        sketch (g, { { cx - 8, y + 67 }, { cx - 11, y + 78 }, { cx - 18, y + 79 } }, 3.0f);
+        sketch (g, { { cx + 8, y + 67 }, { cx + 11, y + 78 }, { cx + 18, y + 79 } }, 3.0f);
+        part (g, { cx - 24, y + 49, 27, 19 }, glow, ink, 9);       // bajo
+        sketch (g, { { cx - 12, y + 57 }, { cx + 36, y + 36 } }, 4.0f);
+        part (g, { cx + 33, y + 29, 11, 10 }, glow, ink, 3);
+        g.setColour (ink);
+        sketch (g, { { cx - 16, y + 45 }, { cx - 22, y + 56 }, { cx - 12, y + 59 + 4 * e } }, 2.4f);
+        sketch (g, { { cx + 16, y + 45 }, { cx + 24, y + 50 }, { cx + 20, y + 43 } }, 2.4f);
+    }
+
+    void step (int d)
+    {
+        proc.setCurrentProgram ((proc.program + d + bob::numPresets) % bob::numPresets);
+        presets.setSelectedId (proc.program + 1, juce::dontSendNotification);
+    }
+
+    BobBass& proc;
+    std::function<void()> onResize;
+    Look look;
+    Screen screen;
+    std::array<juce::Slider, 6> knobs;
+    std::array<std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment>, 6> attach;
+    juce::ComboBox presets;
+    juce::TextButton prev { "<" }, next { ">" }, themeButton, sizeButton;
+    Keys keyboard;
+};
+
+class Editor : public juce::AudioProcessorEditor, private juce::Timer
+{
+public:
+    explicit Editor (BobBass& p) : AudioProcessorEditor (p), proc (p), panel (p, [this] { fit(); })
+    {
+        addAndMakeVisible (panel);
+        fit();
+        startTimerHz (30);
+    }
+
+private:
+    void fit()
+    {
+        const float s = proc.half != 0 ? 0.5f : 1.0f;
+        panel.setTransform (juce::AffineTransform::scale (s));
+        setSize (juce::roundToInt (800 * s), juce::roundToInt (500 * s));
+    }
+    void timerCallback() override { panel.tick(); }
+
+    BobBass& proc;
+    Panel panel;
+};
+}
+
+juce::AudioProcessorEditor* BobBass::createEditor() { return new Editor (*this); }
+juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter() { return new BobBass(); }

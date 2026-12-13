@@ -1,0 +1,37 @@
+#pragma once
+#include <juce_audio_utils/juce_audio_utils.h>
+#include <atomic>
+#include "Presets.h"
+
+class BobBass : public juce::AudioProcessor
+{
+public:
+    BobBass();
+    void prepareToPlay (double rate, int) override { engine.prepare (rate); }
+    void releaseResources() override {}
+    bool isBusesLayoutSupported (const BusesLayout& l) const override
+    { return l.getMainOutputChannelSet() == juce::AudioChannelSet::stereo(); }
+    void processBlock (juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
+    juce::AudioProcessorEditor* createEditor() override;
+    bool hasEditor() const override { return true; }
+    const juce::String getName() const override { return "New Bass"; }
+    bool acceptsMidi() const override { return true; }
+    bool producesMidi() const override { return false; }
+    double getTailLengthSeconds() const override { return 0.5; }
+    int getNumPrograms() override { return bob::numPresets; }
+    int getCurrentProgram() override { return program.load(); }
+    void setCurrentProgram (int) override;
+    const juce::String getProgramName (int i) override { return bob::presets[i].name; }
+    void changeProgramName (int, const juce::String&) override {}
+    void getStateInformation (juce::MemoryBlock&) override;
+    void setStateInformation (const void*, int) override;
+
+    juce::AudioProcessorValueTreeState apvts;
+    juce::MidiKeyboardState keys;
+    std::atomic<float> level { 0 };
+    std::atomic<int> program { 0 }, lastNote { -1 }, theme { 0 }, half { 0 };
+
+private:
+    bob::Engine engine;
+    std::array<std::atomic<float>*, 16> raw {};
+};
