@@ -42,6 +42,7 @@ inline const Preset presets[] = {
  {"Reese - Monstruo",     {0,0,.58f, 4000,20,.25f, 5, 32, .75f,1000,.35f,1.2f,.65f,.85f,.18f,.05f}},
  {"Reese - Ancho",        {0,0,.50f, 4000,20,.80f, 4, 21, .50f,2200,.10f,0.4f,.80f,.90f,.20f,.04f}},
  {"Reese - Abismo",       {0,0,.30f, 4000,20,.15f, 3, 35, .80f, 700,.25f,0.5f,.90f,.90f,.25f,.10f}},
+ {"Pluck - Magnetico",   {.90f,.00f,.40f,  5000,20,.08f, 1,  0, .70f, 210,.22f,3.6f,.30f,.05f,.10f,0, .001f,-2, .78f}},
 };
 constexpr int numPresets = (int) (sizeof (presets) / sizeof (presets[0]));
 }

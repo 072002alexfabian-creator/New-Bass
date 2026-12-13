@@ -13,6 +13,7 @@ juce_add_plugin(BobBass
     FORMATS VST3
     IS_SYNTH TRUE
     NEEDS_MIDI_INPUT TRUE
+    EDITOR_WANTS_KEYBOARD_FOCUS TRUE   # para escribir nombres y numeros en el DAW
     VST3_CATEGORIES Instrument Synth)
 
 target_sources(BobBass PRIVATE src/Plugin.cpp)

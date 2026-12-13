@@ -13,6 +13,8 @@ struct Params
     float punch, grosor, wave, lp, hp, chorus;                       // controles visibles
     float unison, detune, sub, cutoff, reso, envAmt, decay, sustain, release, glide, attack;  // del preset
     float oct = 0;
+    float level = 1;     // menos de 1 = mas limpio (no satura la salida)
+    float bounce = 0;    // golpe de tono tipo kick / pelota que rebota
 };
 
 inline float polyBlep (float t, float dt)
@@ -124,6 +126,8 @@ public:
         {
             freq = target;
             stage = 1; fenv = penv = click = 1.0f;
+            age = 0;
+            if (amp < 0.01f) subPhase = 0;     // el sub arranca siempre igual
         }
     }
 
@@ -174,7 +178,17 @@ public:
             else if (stage == 2) amp += (p.sustain - amp) * aDec;
             else                 amp += (0.0f - amp) * aRel;
 
-            const float f = freq * octave * (1.0f + p.punch * 3.0f * penv);
+            // caida rapida como un kick y dos rebotes cada vez mas pequenos
+            float semis = 0;
+            if (p.bounce > 0.0f && age < sr)
+            {
+                const float t = age / sr;
+                semis = p.bounce * (24.0f * std::exp (-t / 0.03f)
+                                    + 9.0f * std::exp (-t / 0.11f) * std::abs (std::sin (pi * t / 0.075f)));
+                age += 1.0f;
+            }
+            const float f = freq * octave * (1.0f + p.punch * 3.0f * penv)
+                            * (semis > 0.001f ? std::pow (2.0f, semis / 12.0f) : 1.0f);
             float osc = 0;
             for (int v = 0; v < voices; ++v)
             {
@@ -190,12 +204,13 @@ public:
                 osc += morph (p.wave, ph, dt) * wide * (float) std::sqrt ((float) voices) * 0.75f;
                 ph += dt; if (ph >= 1.0f) ph -= 1.0f;
             }
-            subPhase += f * 0.5f / sr; if (subPhase >= 1.0f) subPhase -= 1.0f;
-            const float sub = std::sin (2.0f * pi * subPhase) * p.sub;
+            // sub: una octava abajo; si quedaria inaudible, se queda en la nota
+            subPhase += f * (freq * octave * 0.5f < 32.0f ? 1.0f : 0.5f) / sr;
+            if (subPhase >= 1.0f) subPhase -= 1.0f;
 
             const float cut = p.cutoff * std::pow (2.0f, (p.envAmt + 1.5f * p.punch) * fenv);
             float x = ladder.process (osc * norm * wideNorm, coeff (cut), 2.0f - 1.8f * p.reso, false);
-            x += sub + click * p.punch * 0.5f * std::sin (2.0f * pi * phase[0] * 6.0f);
+            x += click * p.punch * 0.5f * std::sin (2.0f * pi * phase[0] * 6.0f);
             x *= amp * vel * (1.0f + 0.9f * p.punch * penv);
             penv *= pDec; click *= cDec; fenv *= fDec;
 
@@ -207,10 +222,14 @@ public:
             x = hpF.process (x, gHp, true);
             x = lpF.process (x, gLp, false);
 
+            // el sub entra limpio: sin saturacion, filtros ni chorus
+            const float sub = std::sin (2.0f * pi * subPhase) * p.sub * 0.75f * amp * vel;
+            x += sub;
+
             // Chorus: retardo BBD con LFO triangular invertido en cada lado
             lfo += rate / sr; if (lfo >= 1.0f) lfo -= 1.0f;
             const float tri = lfo < 0.5f ? 4.0f * lfo - 1.0f : 3.0f - 4.0f * lfo;
-            delayL[write] = delayR[write] = x;
+            delayL[write] = delayR[write] = x - sub;
             float wl = bbdL.low (read (delayL, (3.5f + 1.85f * tri) * 0.001f * sr), gBbd);
             float wr = bbdR.low (read (delayR, (3.5f - 1.85f * tri) * 0.001f * sr), gBbd);
             wl -= wetHpL.low (wl, gWet);   // los graves quedan en mono
@@ -218,8 +237,9 @@ public:
             write = (write + 1) % delayL.size();
 
             const float m = p.chorus * 0.8f;
-            left[s]  = std::tanh ((x + wl * m) * 0.9f) * 0.8f;
-            right[s] = std::tanh ((x + wr * m) * 0.9f) * 0.8f;
+            const float clean = 0.8f * (1.0f + 0.5f * (1.0f - p.level));
+            left[s]  = std::tanh ((x + wl * m) * 0.9f * p.level) * clean;
+            right[s] = std::tanh ((x + wr * m) * 0.9f * p.level) * clean;
         }
     }
 
@@ -245,7 +265,7 @@ private:
     }
 
     float sr = 44100, freq = 55, target = 55, vel = 1, amp = 0, fenv = 0, penv = 0, click = 0;
-    float subPhase = 0, lfo = 0, glideTime = 0;
+    float subPhase = 0, lfo = 0, glideTime = 0, age = 0;
     int stage = 0, held = 0;
     bool gate = false;
     size_t write = 0;

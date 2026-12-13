@@ -5,13 +5,13 @@ namespace
 {
 struct Spec { const char* id; const char* name; float lo, hi, skewMid; };
 // mismo orden que bob::Params
-const Spec specs[18] = {
+const Spec specs[20] = {
     {"punch","Punch",0,1,0}, {"grosor","Grosor",0,1,0}, {"wave","Onda",0,1,0},
     {"lp","LP",60,18000,1200}, {"hp","HP",20,1000,120}, {"chorus","Chorus",0,1,0},
     {"unison","Unison",1,8,0}, {"detune","Desafinado",0,50,0}, {"sub","Sub",0,1,0},
     {"cutoff","Filtro",60,8000,700}, {"reso","Resonancia",0,0.9f,0}, {"envamt","Env filtro",0,5,0},
     {"decay","Decay",0.02f,2,0.3f}, {"sustain","Sustain",0,1,0}, {"release","Release",0.01f,2,0.2f},
-    {"glide","Glide",0,0.3f,0}, {"attack","Attack",0.001f,2,0.15f}, {"oct","Octava",-3,3,0}
+    {"glide","Glide",0,0.3f,0}, {"attack","Attack",0.001f,2,0.15f}, {"oct","Octava",-3,3,0}, {"level","Nivel",0.2f,1,0}, {"bounce","Rebote",0,1,0}
 };
 
 struct FxSpec { const char* id; const char* name; float lo, hi, mid, def; const char* choices; };
@@ -26,7 +26,8 @@ const FxSpec fxSpecs[bob::numFx] = {
     {"distOn","Distorsion",0,1,0,0,nullptr}, {"type","Tipo",0,4,0,0,"Tube,Tape,Soft,Hard,Fold"},
     {"drive","Drive",0,1,0,0.35f,nullptr}, {"distmix","Dist Mix",0,1,0,1,nullptr},
     {"fmode","Filtro",0,2,0,0,"Off,Pre,Post"}, {"ftype","Tipo filtro",0,2,0,0,"LP,BP,HP"},
-    {"ffreq","Dist Freq",40,12000,700,330,nullptr}, {"fq","Dist Q",0.3f,8,1.5f,1.9f,nullptr}
+    {"ffreq","Dist Freq",40,12000,700,330,nullptr}, {"fq","Dist Q",0.3f,8,1.5f,1.9f,nullptr},
+    {"width","Ancho",0,1,0,0,nullptr}
 };
 
 float presetValue (int preset, int i)
@@ -34,18 +35,24 @@ float presetValue (int preset, int i)
     return reinterpret_cast<const float*> (&bob::presets[preset].p)[i];
 }
 
+juce::AudioParameterFloatAttributes shortText()
+{
+    return juce::AudioParameterFloatAttributes().withStringFromValueFunction (
+        [] (float v, int) { return std::abs (v) >= 100.0f ? juce::String (juce::roundToInt (v)) : juce::String (v, 2); });
+}
+
 juce::AudioProcessorValueTreeState::ParameterLayout layout()
 {
     juce::AudioProcessorValueTreeState::ParameterLayout l;
-    for (int i = 0; i < 18; ++i)
+    for (int i = 0; i < 20; ++i)
     {
         juce::NormalisableRange<float> r (specs[i].lo, specs[i].hi);
         if (specs[i].skewMid > 0) r.setSkewForCentre (specs[i].skewMid);
         l.add (std::make_unique<juce::AudioParameterFloat> (juce::ParameterID { specs[i].id, 1 },
-                                                            specs[i].name, r, presetValue (0, i)));
+                                                            specs[i].name, r, presetValue (0, i), shortText()));
     }
     l.add (std::make_unique<juce::AudioParameterFloat> (juce::ParameterID { "gain", 1 }, "Gain",
-                                                        juce::NormalisableRange<float> (-24.0f, 6.0f), 0.0f));
+                                                        juce::NormalisableRange<float> (-24.0f, 6.0f), 0.0f, shortText()));
     for (const auto& f : fxSpecs)
     {
         const juce::ParameterID id { f.id, 1 };
@@ -58,7 +65,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout layout()
         {
             juce::NormalisableRange<float> r (f.lo, f.hi, juce::String (f.id) == "voices" ? 1.0f : 0.0f);
             if (f.mid > 0) r.setSkewForCentre (f.mid);
-            l.add (std::make_unique<juce::AudioParameterFloat> (id, f.name, r, f.def));
+            l.add (std::make_unique<juce::AudioParameterFloat> (id, f.name, r, f.def, shortText()));
         }
     }
     return l;
@@ -69,7 +76,7 @@ BobBass::BobBass()
     : AudioProcessor (BusesProperties().withOutput ("Output", juce::AudioChannelSet::stereo(), true)),
       apvts (*this, nullptr, "BOB", layout())
 {
-    for (int i = 0; i < 18; ++i) raw[(size_t) i] = apvts.getRawParameterValue (specs[i].id);
+    for (int i = 0; i < 20; ++i) raw[(size_t) i] = apvts.getRawParameterValue (specs[i].id);
     gainDb = apvts.getRawParameterValue ("gain");
     for (int i = 0; i < bob::numFx; ++i) fxRaw[(size_t) i] = apvts.getRawParameterValue (fxSpecs[i].id);
 }
@@ -90,7 +97,12 @@ void BobBass::setCurrentProgram (int index)
     program = index;
     userName.clear();
     resetFx();
-    for (int i = 0; i < 18; ++i)
+    for (const auto& spec : specs)
+    {
+        auto* p = apvts.getParameter (spec.id);
+        p->setValueNotifyingHost (p->getDefaultValue());
+    }
+    for (int i = 0; i < 20; ++i)
     {
         auto* p = apvts.getParameter (specs[i].id);
         p->setValueNotifyingHost (p->convertTo0to1 (presetValue (index, i)));
@@ -135,7 +147,7 @@ void BobBass::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer& 
 
     bob::Params p;
     auto* values = reinterpret_cast<float*> (&p);
-    for (int i = 0; i < 18; ++i) values[i] = raw[(size_t) i]->load();
+    for (int i = 0; i < 20; ++i) values[i] = raw[(size_t) i]->load();
 
     auto* l = buffer.getWritePointer (0);
     auto* r = buffer.getWritePointer (1);
@@ -342,9 +354,16 @@ public:
 
     void drawLabel (juce::Graphics& g, juce::Label& label) override   // nombre del preset
     {
+        if (label.isBeingEdited()) return;
         g.setColour (label.findColour (juce::Label::textColourId));
         g.setFont (label.getFont());
         thick (g, label.getText(), label.getLocalBounds().reduced (4, 0), label.getJustificationType());
+    }
+
+    juce::PopupMenu::Options getOptionsForComboBoxPopupMenu (juce::ComboBox& box, juce::Label& label) override
+    {
+        return juce::LookAndFeel_V4::getOptionsForComboBoxPopupMenu (box, label)
+                   .withParentComponent (box.getParentComponent());
     }
 
     void apply (const Theme& theme)
@@ -535,6 +554,59 @@ public:
     }
 };
 
+// Numero corto bajo cada perilla; con doble clic se escribe el valor
+class Readout : public juce::Label
+{
+public:
+    enum Kind { percent, ten, hertz, decibel };
+
+    void connect (juce::Slider& s, Kind k, bool boxed = false)
+    {
+        slider = &s; kind = k; frame = boxed;
+        setEditable (false, true, false);
+        setJustificationType (juce::Justification::centred);
+        onTextChange = [this]
+        {
+            const auto t = getText().toLowerCase().replaceCharacter (',', '.');
+            if (t.containsAnyOf ("0123456789"))
+            {
+                double v = t.retainCharacters ("0123456789.-").getDoubleValue();
+                if (kind == percent)    v = slider->proportionOfLengthToValue (juce::jlimit (0.0, 1.0, v / 100.0));
+                else if (kind == ten)   v = v / 10.0;
+                else if (kind == hertz && t.containsChar ('k')) v *= 1000.0;
+                slider->setValue (v, juce::sendNotificationSync);
+            }
+            refresh();
+        };
+        refresh();
+    }
+
+    void refresh()
+    {
+        if (slider == nullptr || isBeingEdited()) return;
+        const double v = slider->getValue();
+        juce::String text;
+        if (kind == percent)      text = juce::String (juce::roundToInt (slider->valueToProportionOfLength (v) * 100.0)) + "%";
+        else if (kind == ten)     text = juce::String (v * 10.0, 1);
+        else if (kind == decibel) text = juce::String (juce::roundToInt (v)) + " dB";
+        else if (v < 1000.0)      text = juce::String (juce::roundToInt (v)) + " Hz";
+        else                      text = juce::String (juce::roundToInt (v / 100.0) / 10.0) + " kHz";
+        setText (text, juce::dontSendNotification);
+    }
+
+    void paintOverChildren (juce::Graphics& g) override
+    {
+        if (! frame) return;
+        g.setColour (findColour (juce::Label::textColourId).withAlpha (0.8f));
+        sketchBox (g, getLocalBounds().toFloat().reduced (1), 1.2f);
+    }
+
+private:
+    juce::Slider* slider = nullptr;
+    Kind kind = percent;
+    bool frame = false;
+};
+
 class FxPage : public juce::Component
 {
 public:
@@ -542,24 +614,25 @@ public:
     {
         setOpaque (true);
         const char* powerIds[4] = { "hyperOn", "dimOn", "eqOn", "distOn" };
-        const juce::Point<int> powerAt[4] = { { 14, 12 }, { 520, 12 }, { 14, 137 }, { 14, 262 } };
+        const juce::Point<int> powerAt[4] = { { 14, 12 }, { 316, 12 }, { 14, 137 }, { 14, 262 } };
         for (int i = 0; i < 4; ++i)
         {
             addAndMakeVisible (power[(size_t) i]);
             power[(size_t) i].setBounds (powerAt[i].x, powerAt[i].y, 30, 30);
             buttons.push_back (std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (p.apvts, powerIds[i], power[(size_t) i]));
         }
-        knob ("rate", "RATE", 110, 40, popupParent);      knob ("hdetune", "DETUNE", 200, 40, popupParent);
-        knob ("voices", "UNISON", 298, 50, popupParent, true);
-        knob ("hmix", "MIX", 380, 40, popupParent);
-        knob ("size", "SIZE", 576, 40, popupParent);      knob ("dmix", "MIX", 672, 40, popupParent);
-        knob ("f1", "FREQ", 60, 165, popupParent);        knob ("q1", "Q", 138, 165, popupParent);
-        knob ("g1", "GAIN", 216, 165, popupParent);       knob ("f2", "FREQ", 510, 165, popupParent);
-        knob ("q2", "Q", 588, 165, popupParent);          knob ("g2", "GAIN", 666, 165, popupParent);
+        knob ("rate", "RATE", 18, 40, popupParent);       knob ("hdetune", "DETUNE", 88, 40, popupParent);
+        knob ("voices", "UNISON", 162, 48, popupParent, true);
+        knob ("hmix", "MIX", 230, 40, popupParent);
+        knob ("size", "SIZE", 336, 40, popupParent);      knob ("dmix", "MIX", 424, 40, popupParent);
+        knob ("bounce", "REBOTE", 558, 40, popupParent);  knob ("width", "ANCHO", 668, 40, popupParent);
+        knob ("f1", "FREQ", 60, 160, popupParent);        knob ("q1", "Q", 138, 160, popupParent);
+        knob ("g1", "GAIN", 216, 160, popupParent);       knob ("f2", "FREQ", 510, 160, popupParent);
+        knob ("q2", "Q", 588, 160, popupParent);          knob ("g2", "GAIN", 666, 160, popupParent);
         combo ("type", { 20, 312, 140, 30 });
-        knob ("drive", "DRIVE", 182, 290, popupParent);   knob ("distmix", "MIX", 262, 290, popupParent);
+        knob ("drive", "DRIVE", 182, 286, popupParent);   knob ("distmix", "MIX", 262, 286, popupParent);
         combo ("fmode", { 348, 296, 82, 28 });            combo ("ftype", { 348, 334, 82, 28 });
-        knob ("ffreq", "FREQ", 446, 290, popupParent);    knob ("fq", "Q", 524, 290, popupParent);
+        knob ("ffreq", "FREQ", 446, 286, popupParent);    knob ("fq", "Q", 524, 286, popupParent);
     }
 
     void paint (juce::Graphics& g) override
@@ -567,9 +640,9 @@ public:
         const juce::Colour ink (look.t.ink);
         g.fillAll (juce::Colour (look.t.bg).darker (0.15f));
         g.setColour (ink);
-        const juce::Rectangle<float> cards[4] = { { 4, 4, 492, 117 }, { 508, 4, 264, 117 },
-                                                  { 4, 129, 768, 117 }, { 4, 254, 768, 117 } };
-        for (int i = 0; i < 4; ++i)
+        const juce::Rectangle<float> cards[5] = { { 4, 4, 292, 121 }, { 304, 4, 194, 121 },
+                                                  { 4, 129, 768, 117 }, { 4, 254, 768, 117 }, { 506, 4, 266, 121 } };
+        for (int i = 0; i < 5; ++i)
         {
             g.setColour (sectionColour (i));      // solo delineado, sin relleno
             sketchBox (g, cards[i], 2.4f);
@@ -581,7 +654,7 @@ public:
             g.setColour (sectionColour (section));
             thick (g, text, x, y, 160, 28, juce::Justification::centredLeft);
         };
-        title (0, "HYPER", 50, 14); title (1, "DIMENSION", 556, 14); title (2, "EQ", 50, 139); title (3, "DISTORTION", 50, 264);
+        title (0, "HYPER", 50, 14); title (1, "DIMENSION", 352, 14); title (2, "EQ", 50, 139); title (3, "DISTORTION", 50, 264); title (4, "PEGADA + ANCHO", 520, 14);
 
         g.setColour (ink);
         g.setFont (din (17.0f));
@@ -633,17 +706,19 @@ public:
             const auto colour = sectionColour (3);
             c->setColour (juce::ComboBox::arrowColourId, colour);
         }
+        for (auto* r : readouts)
+            r->setColour (juce::Label::textColourId, juce::Colour (look.t.ink));
         repaint();
     }
 
 private:
     bool isLight() const { return juce::Colour (look.t.bg).getBrightness() > 0.8f; }
-    static int sectionAt (juce::Point<int> p) { return p.y >= 250 ? 3 : p.y >= 125 ? 2 : p.x >= 500 ? 1 : 0; }
+    static int sectionAt (juce::Point<int> p) { return p.y >= 250 ? 3 : p.y >= 126 ? 2 : p.x >= 500 ? 4 : p.x >= 300 ? 1 : 0; }
 
     juce::Colour sectionColour (int i) const
     {
-        const juce::uint32 bright[4] = { 0xffffd166, 0xff8ed8c3, 0xffaab4ff, 0xfff5929c };
-        const juce::uint32 dark[4]   = { 0xffa86400, 0xff1f6f66, 0xff4a4fa8, 0xffb23a48 };
+        const juce::uint32 bright[5] = { 0xffffd166, 0xff8ed8c3, 0xffaab4ff, 0xfff5929c, 0xffffae70 };
+        const juce::uint32 dark[5]   = { 0xffa86400, 0xff1f6f66, 0xff4a4fa8, 0xffb23a48, 0xffa8481a };
         return juce::Colour (isLight() ? dark[i] : bright[i]);
     }
 
@@ -663,12 +738,24 @@ private:
         s->setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
         s->setRotaryParameters (juce::MathConstants<float>::pi * 1.25f, juce::MathConstants<float>::pi * 2.75f, true);
         if (box) { s->setComponentID ("box"); s->setMouseDragSensitivity (100); }
-        else s->setPopupDisplayEnabled (true, false, &popupParent);
         addAndMakeVisible (s);
         attach.add (new juce::AudioProcessorValueTreeState::SliderAttachment (proc.apvts, id, *s));
-        s->onValueChange = [this] { repaint(); };
-        if (box) s->setBounds (x, y + 8, 50, 36); else s->setBounds (x, y, 56, 56);
-        labels.push_back ({ juce::Rectangle<int> (x - 14, y + 58, box ? 78 : 84, 19), text });
+        juce::ignoreUnused (popupParent);
+        if (box) s->setBounds (x, y + 8, 50, 36); else s->setBounds (x, y, 52, 52);
+        labels.push_back ({ juce::Rectangle<int> (x - 14, y + 51, box ? 78 : 80, 18), text });
+
+        Readout* number = nullptr;
+        if (! box)
+        {
+            const juce::String name (id);
+            number = readouts.add (new Readout());
+            number->connect (*s, name == "f1" || name == "f2" || name == "ffreq" ? Readout::hertz
+                               : name == "g1" || name == "g2" ? Readout::decibel : Readout::percent);
+            number->setFont (din (15.0f));
+            number->setBounds (x - 10, y + 68, 72, 17);
+            addAndMakeVisible (number);
+        }
+        s->onValueChange = [this, number] { if (number != nullptr) number->refresh(); repaint(); };
     }
 
     void combo (const char* id, juce::Rectangle<int> bounds)
@@ -690,6 +777,185 @@ private:
     juce::OwnedArray<juce::AudioProcessorValueTreeState::SliderAttachment> attach;
     juce::OwnedArray<juce::AudioProcessorValueTreeState::ComboBoxAttachment> comboAttach;
     std::vector<std::pair<juce::Rectangle<int>, juce::String>> labels;
+    juce::OwnedArray<Readout> readouts;
+};
+
+// Nombres de los presets guardados o agregados por el usuario
+juce::StringArray userPresetNames()
+{
+    juce::StringArray names;
+    for (const auto& f : BobBass::userFolder().findChildFiles (juce::File::findFiles, false, "*.xml"))
+        names.add (f.getFileNameWithoutExtension());
+    names.sortNatural();
+    return names;
+}
+
+// Copia un preset de New Bass a la carpeta del usuario, sin pisar otro
+bool importPreset (const juce::File& file)
+{
+    auto xml = juce::parseXML (file);
+    if (! file.hasFileExtension ("xml") || xml == nullptr || ! xml->hasTagName ("BOB")) return false;
+    if (BobBass::userFolder().createDirectory().failed()) return false;
+    return file.copyFileTo (BobBass::userFolder().getNonexistentChildFile (file.getFileNameWithoutExtension(), ".xml"));
+}
+
+class Browser : public juce::Component, private juce::ListBoxModel, public juce::FileDragAndDropTarget
+{
+public:
+    std::function<void()> onSaveCurrent, onClose, onChange;
+
+    Browser (BobBass& p, Look& l) : proc (p), look (l)
+    {
+        setOpaque (true);
+        search.setTextToShowWhenEmpty ("Buscar preset...  (ej: pluck, reese, deep)", juce::Colours::grey);
+        search.onTextChange = [this] { filter(); };
+        search.onEscapeKey = [this] { if (onClose) onClose(); };
+        list.setModel (this);
+        list.setRowHeight (28);
+        list.setColour (juce::ListBox::backgroundColourId, juce::Colours::transparentBlack);
+        add.onClick = [this] { chooseFiles(); };
+        save.onClick = [this] { if (onSaveCurrent) onSaveCurrent(); };
+        close.onClick = [this] { if (onClose) onClose(); };
+        for (auto* c : std::initializer_list<juce::Component*> { &search, &list, &add, &save, &close })
+            addAndMakeVisible (c);
+    }
+
+    ~Browser() override { list.setModel (nullptr); }
+
+    void open()
+    {
+        message = juce::String();
+        search.setText ({}, false);
+        applyColours();
+        reload();
+        setVisible (true);
+        toFront (false);
+        search.grabKeyboardFocus();
+    }
+
+    void reload() { users = userPresetNames(); filter(); }
+
+    void applyColours()
+    {
+        const juce::Colour ink (look.t.ink), panel (look.t.panel), accent (look.t.accent);
+        search.setColour (juce::TextEditor::backgroundColourId, panel);
+        search.setColour (juce::TextEditor::textColourId, ink);
+        search.setColour (juce::TextEditor::outlineColourId, ink.withAlpha (0.6f));
+        search.setColour (juce::TextEditor::focusedOutlineColourId, accent);
+        search.setFont (din (22.0f));
+        search.applyFontToAllText (din (22.0f));
+        search.applyColourToAllText (ink);
+        repaint();
+    }
+
+    void resized() override
+    {
+        search.setBounds (12, 10, 700, 36);
+        close.setBounds (720, 12, 44, 32);
+        list.setBounds (12, 56, 752, 262);
+        add.setBounds (12, 328, 230, 36);
+        save.setBounds (252, 328, 230, 36);
+    }
+
+    void paint (juce::Graphics& g) override
+    {
+        const juce::Colour ink (look.t.ink);
+        g.fillAll (juce::Colour (look.t.bg).darker (0.2f));
+        g.setColour (ink);
+        sketchBox (g, { 8, 52, 760, 270 }, 1.8f);
+        g.setFont (din (17.0f));
+        thick (g, message.isNotEmpty() ? message
+                                       : juce::String (rows.size()) + " presets  |  arrastra aqui tus .xml",
+               492, 326, 274, 40, juce::Justification::centred);
+    }
+
+    bool isInterestedInFileDrag (const juce::StringArray&) override { return true; }
+    void filesDropped (const juce::StringArray& files, int, int) override
+    {
+        juce::Array<juce::File> list_;
+        for (const auto& f : files) list_.add (juce::File (f));
+        import (list_);
+    }
+
+    void import (const juce::Array<juce::File>& files)
+    {
+        int added = 0, other = 0;
+        for (const auto& f : files)
+            if (importPreset (f)) ++added; else ++other;
+        message = other == 0 ? "Agregados: " + juce::String (added)
+                             : "Agregados: " + juce::String (added) + ". No compatibles: " + juce::String (other)
+                               + " (Serum no se puede abrir)";
+        search.setText ({}, false);
+        reload();
+        if (onChange) onChange();
+    }
+
+private:
+    int getNumRows() override { return rows.size(); }
+
+    juce::String nameOf (int id) const { return id < bob::numPresets ? juce::String (bob::presets[id].name) : users[id - bob::numPresets]; }
+
+    void filter()
+    {
+        rows.clear();
+        const auto words = juce::StringArray::fromTokens (search.getText(), " ", "");
+        for (int id = 0; id < bob::numPresets + users.size(); ++id)
+        {
+            const auto text = nameOf (id) + (id >= bob::numPresets ? " mis presets" : "");
+            bool ok = true;
+            for (const auto& w : words)
+                ok = ok && (w.isEmpty() || text.containsIgnoreCase (w));
+            if (ok) rows.add (id);
+        }
+        list.updateContent();
+        list.repaint();
+        repaint();
+    }
+
+    void paintListBoxItem (int row, juce::Graphics& g, int w, int h, bool) override
+    {
+        if (! juce::isPositiveAndBelow (row, rows.size())) return;
+        const int id = rows[row];
+        const bool mine = id >= bob::numPresets;
+        const bool current = mine ? proc.userName == nameOf (id)
+                                  : proc.userName.isEmpty() && proc.program.load() == id;
+        const juce::Colour ink (look.t.ink), accent (look.t.accent);
+        if (current) { g.setColour (accent); g.fillRect (2, 2, w - 4, h - 4); }
+        g.setColour (current ? juce::Colour (look.t.panel) : ink);
+        g.setFont (din (21.0f));
+        thick (g, nameOf (id), 14, 0, w - 160, h, juce::Justification::centredLeft);
+        g.setFont (din (15.0f));
+        g.setColour (current ? juce::Colour (look.t.panel) : accent);
+        thick (g, mine ? "MIO" : "FABRICA", w - 120, 0, 100, h, juce::Justification::centredRight);
+    }
+
+    void listBoxItemClicked (int row, const juce::MouseEvent&) override
+    {
+        if (! juce::isPositiveAndBelow (row, rows.size())) return;
+        const int id = rows[row];
+        if (id < bob::numPresets) proc.loadFactory (id);
+        else                      proc.loadUserPreset (nameOf (id));
+        list.repaint();
+        if (onChange) onChange();
+    }
+
+    void chooseFiles()
+    {
+        chooser = std::make_unique<juce::FileChooser> ("Agregar presets de New Bass", juce::File(), "*.xml");
+        chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles
+                              | juce::FileBrowserComponent::canSelectMultipleItems,
+                              [this] (const juce::FileChooser& c) { if (! c.getResults().isEmpty()) import (c.getResults()); });
+    }
+
+    BobBass& proc;
+    Look& look;
+    juce::TextEditor search;
+    juce::ListBox list;
+    juce::TextButton add { "+ AGREGAR PRESET" }, save { "GUARDAR SONIDO ACTUAL" }, close { "X" };
+    std::unique_ptr<juce::FileChooser> chooser;
+    juce::StringArray users;
+    juce::Array<int> rows;
+    juce::String message;
 };
 
 // Contenido fijo de 800 x 500; la ventana lo escala al 100% o 50%
@@ -699,6 +965,7 @@ public:
     Panel (BobBass& p, std::function<void()> resizeWindow)
         : proc (p), onResize (std::move (resizeWindow)), screen (p, look),
           fxPage (p, look, *this),
+          browser (p, look),
           keyboard (p.keys, juce::MidiKeyboardComponent::horizontalKeyboard)
     {
         setLookAndFeel (&look);
@@ -718,13 +985,29 @@ public:
                 s.setMouseDragSensitivity (110);
                 s.setPopupDisplayEnabled (false, false, nullptr);
             }
-            s.onValueChange = [this] { repaint(); };
+            s.onValueChange = [this] { for (auto& r : readouts) r.refresh(); repaint(); };
             addAndMakeVisible (s);
             attach[(size_t) i] = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (p.apvts, ids[i], s);
         }
 
-        fillList();
-        presets.onChange = [this] { choose (presets.getSelectedId()); };
+        // numeros: punch, grosor, filtros y todas las perillas pequenas
+        const int knobOf[11] = { 0, 2, 3, 4, 5, 6, 7, 8, 9, 10, 13 };
+        for (int i = 0; i < 11; ++i)
+        {
+            auto& r = readouts[(size_t) i];
+            r.connect (knobs[(size_t) knobOf[i]], i < 2 ? Readout::ten : i < 4 ? Readout::hertz
+                                                   : i == 10 ? Readout::decibel : Readout::percent, i < 4);
+            addAndMakeVisible (r);
+        }
+        saveOk.onClick = [this] { nameBox.onReturnKey(); };
+        addChildComponent (saveOk);
+
+        userNames = userPresetNames();
+        presets.onClick = [this] { if (browser.isVisible()) browser.setVisible (false); else openBrowser(); };
+        browser.onClose = [this] { browser.setVisible (false); };
+        browser.onChange = [this] { userNames = userPresetNames(); showSelected(); };
+        browser.onSaveCurrent = [this] { askName(); };
+        addChildComponent (browser);
         saveButton.onClick = [this] { askName(); };
         nameBox.setTextToShowWhenEmpty ("Nombre y pulsa Enter", juce::Colours::grey);
         nameBox.setInputRestrictions (40);
@@ -733,11 +1016,13 @@ public:
             if (proc.saveUserPreset (nameBox.getText()))
             {
                 nameBox.setVisible (false);
-                fillList();
+                saveOk.setVisible (false);
+                userNames = userPresetNames();
+                browser.reload();
                 showSelected();
             }
         };
-        nameBox.onEscapeKey = [this] { nameBox.setVisible (false); };
+        nameBox.onEscapeKey = [this] { nameBox.setVisible (false); saveOk.setVisible (false); };
         addChildComponent (nameBox);
         prev.onClick = [this] { step (-1); };
         next.onClick = [this] { step (1); };
@@ -754,7 +1039,7 @@ public:
         {
             fxPage.setVisible (! fxPage.isVisible());
             fxButton.setButtonText (fxPage.isVisible() ? "<<" : "FX");
-            if (fxPage.isVisible()) fxPage.toFront (false);
+            if (fxPage.isVisible()) { browser.setVisible (false); fxPage.toFront (false); }
         };
         addChildComponent (fxPage);
         setSize (800, 500);
@@ -778,14 +1063,16 @@ public:
         for (auto r : { juce::Rectangle<int> (214, 135, 56, 130), juce::Rectangle<int> (530, 135, 56, 130),
                         juce::Rectangle<int> (570, 330, 115, 104) })
             repaint (r);
-        if (presets.getSelectedId() != selectedId())
-            showSelected();
+        showSelected();
     }
 
     void refresh()
     {
         look.apply (themes[proc.theme]);
         fxPage.colourControls();
+        for (auto& r : readouts)
+            r.setColour (juce::Label::textColourId, juce::Colour (look.t.ink));
+        browser.applyColours();
         themeButton.setButtonText (themes[proc.theme].name);
         sizeButton.setButtonText (juce::String (proc.zoom.load()) + "%");
         showSelected();
@@ -801,7 +1088,8 @@ public:
     {
         prev.setBounds (206, 16, 32, 30);
         presets.setBounds (241, 16, 276, 30);
-        nameBox.setBounds (241, 16, 276, 30);
+        nameBox.setBounds (241, 16, 190, 30);
+        saveOk.setBounds (434, 16, 83, 30);
         next.setBounds (520, 16, 32, 30);
         saveButton.setBounds (557, 16, 60, 30);
         themeButton.setBounds (622, 16, 86, 30);
@@ -821,6 +1109,18 @@ public:
         knobs[13].setBounds (728, 58, 52, 52);       // gain
         fxButton.setBounds (174, 16, 30, 30);
         fxPage.setBounds (12, 58, 776, 376);
+        browser.setBounds (12, 58, 776, 376);
+        readouts[0].setBounds (105, 308, 62, 22);     // punch
+        readouts[1].setBounds (633, 308, 62, 22);     // grosor
+        readouts[2].setBounds (695, 406, 70, 22);     // LP
+        readouts[3].setBounds (35, 406, 70, 22);      // HP
+        readouts[4].setBounds (497, 419, 60, 14);     // chorus
+        readouts[5].setBounds (24, 123, 52, 15);      // sub
+        for (int i = 0; i < 4; ++i)
+            readouts[(size_t) (6 + i)].setBounds (132 + i * 44, 414, 44, 15);
+        readouts[10].setBounds (726, 123, 56, 15);    // gain
+        for (int i = 0; i < 11; ++i)
+            readouts[(size_t) i].setFont (din (i < 4 ? 19.0f : 15.0f));
         keyboard.setBounds (0, 440, 800, 60);
     }
 
@@ -867,21 +1167,6 @@ public:
             g.setColour (ink);
             thick (g, text, x, y, w, (int) size + 2, juce::Justification::centred);
         };
-        auto value = [&] (const juce::String& text, float cx, float y, float w)
-        {
-            const juce::Rectangle<float> r (cx - w / 2, y, w, 22);
-            g.setColour (juce::Colour (look.t.panel)); g.fillRect (r);
-            g.setColour (ink.withAlpha (0.8f));        sketchBox (g, r, 1.2f);
-            g.setFont (din (19.0f)); g.setColour (ink);
-            thick (g, text, r, juce::Justification::centred);
-        };
-        auto ten = [this] (int i) { return juce::String (knobs[(size_t) i].getValue() * 10.0, 1); };
-        auto hz = [this] (int i)
-        {
-            const double v = knobs[(size_t) i].getValue();
-            return v >= 1000 ? juce::String (v / 1000.0, 1) + " kHz" : juce::String (juce::roundToInt (v)) + " Hz";
-        };
-
         {
             const juce::Rectangle<float> sheet (0, 0, 800, 440);
             juce::Random rnd (21);
@@ -897,17 +1182,15 @@ public:
 
         label ("PUNCH", 60, 122, 152, 30);
         label ("GROSOR", 588, 122, 152, 30);
-        value (ten (0), 136, 308, 62);
-        value (ten (2), 664, 308, 62);
-        label ("HP", 13, 362, 24, 22);      value (hz (4), 70, 406, 70);
-        label ("LP", 763, 362, 24, 22);    value (hz (3), 730, 406, 70);
+                label ("HP", 13, 362, 24, 22);      
+        label ("LP", 763, 362, 24, 22);    
         label ("SUB", 24, 108, 52, 17);
         label ("GAIN", 728, 108, 52, 17);
         label ("UNISON", 270, 325, 68, 17);
         label ("OCT", 466, 325, 60, 17);
         const char* adsr[4] = { "A", "D", "S", "R" };
         for (int i = 0; i < 4; ++i) label (adsr[i], 134 + i * 44, 397, 40, 17);
-        label ("CHORUS", 487, 409, 80, 20);
+        label ("CHORUS", 487, 401, 80, 18);
         g.setColour (accent);
         sketch (g, { { 104, 154 - 2 }, { 168, 154 - 4 } }, 2.0f);
         sketch (g, { { 628, 154 - 4 }, { 702, 154 - 2 } }, 2.0f);
@@ -976,7 +1259,7 @@ private:
         star (86, 66, 5); star (568, 76, 6); star (772, 140, 5); star (326, 268, 4);
         g.setColour (ink);
         sketchOval (g, 547, 289, 8, 6, 2.4f); sketch (g, { { 555, 289 }, { 555, 258 }, { 568, 268 } }, 2.4f);
-        star (36, 134, 4); star (764, 230, 7); star (300, 420, 4);
+        star (36, 134, 4); star (764, 230, 7); star (214, 290, 4);
 
         // cuerda de bajo vibrando
         juce::Path string;
@@ -1076,46 +1359,40 @@ private:
         sketch (g, { { cx + 16, y + 45 }, { cx + 24, y + 50 }, { cx + 20, y + 43 } }, 2.4f);
     }
 
-    static constexpr int userId = 1000;
-
-    void fillList()
-    {
-        presets.clear (juce::dontSendNotification);
-        for (int i = 0; i < bob::numPresets; ++i)
-        {
-            if (i == 0)  presets.addSectionHeading ("DEEP / TUBE / PLUCK / ELECTRO");
-            if (i == 25) presets.addSectionHeading ("REESE BASS");
-            presets.addItem (bob::presets[i].name, i + 1);
-        }
-        userNames.clear();
-        for (const auto& f : BobBass::userFolder().findChildFiles (juce::File::findFiles, false, "*.xml"))
-            userNames.add (f.getFileNameWithoutExtension());
-        userNames.sortNatural();
-        if (! userNames.isEmpty()) presets.addSectionHeading ("MIS PRESETS");
-        for (int i = 0; i < userNames.size(); ++i)
-            presets.addItem (userNames[i], userId + i);
-    }
-
-    int selectedId() const
+    int currentIndex() const
     {
         const int i = userNames.indexOf (proc.userName);
-        return i >= 0 ? userId + i : proc.program + 1;
+        return i >= 0 ? bob::numPresets + i : proc.program.load();
     }
 
-    void showSelected() { presets.setSelectedId (selectedId(), juce::dontSendNotification); }
-
-    void choose (int id)
+    void showSelected()
     {
-        if (id >= userId) proc.loadUserPreset (userNames[id - userId]);
-        else if (id > 0)  proc.loadFactory (id - 1);
+        const auto name = proc.userName.isNotEmpty() ? proc.userName
+                                                     : juce::String (bob::presets[proc.program.load()].name);
+        if (presets.getButtonText() != name) presets.setButtonText (name);
+    }
+
+    void openBrowser()
+    {
+        fxPage.setVisible (false);
+        fxButton.setButtonText ("FX");
+        browser.open();
     }
 
     void askName()
     {
-        nameBox.setText (proc.userName, false);
+        if (nameBox.isVisible()) { nameBox.onEscapeKey(); return; }
+        // nombre ya puesto: se puede guardar con un clic, sin teclear
+        auto name = proc.userName;
+        for (int i = 1; name.isEmpty(); ++i)
+            if (! userNames.contains ("Mi preset " + juce::String (i))) name = "Mi preset " + juce::String (i);
+        saveOk.setVisible (true);
+        saveOk.toFront (false);
+        nameBox.setText (name, false);
         nameBox.setVisible (true);
         nameBox.toFront (true);
         nameBox.grabKeyboardFocus();
+        nameBox.selectAll();
     }
 
     void showSizes()
@@ -1125,7 +1402,7 @@ private:
         for (int z = 50; z <= 100; z += 10)
             menu.addItem (z, juce::String (z) + "%", true, z == proc.zoom.load());
         juce::Component::SafePointer<Panel> safe (this);
-        menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (sizeButton), [safe] (int z)
+        menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (sizeButton).withParentComponent (this), [safe] (int z)
         {
             if (safe == nullptr || z == 0) return;
             safe->proc.zoom = z;
@@ -1137,11 +1414,11 @@ private:
     void step (int d)
     {
         const int total = bob::numPresets + userNames.size();
-        const int id = selectedId();
-        const int at = id >= userId ? bob::numPresets + id - userId : id - 1;
-        const int to = (at + d + total) % total;
-        choose (to < bob::numPresets ? to + 1 : userId + to - bob::numPresets);
+        const int to = (currentIndex() + d + total) % total;
+        if (to < bob::numPresets) proc.loadFactory (to);
+        else                      proc.loadUserPreset (userNames[to - bob::numPresets]);
         showSelected();
+        browser.repaint();
     }
 
     BobBass& proc;
@@ -1149,12 +1426,15 @@ private:
     Look look;
     Screen screen;
     FxPage fxPage;
+    Browser browser;
     juce::TextButton fxButton { "FX" };
     std::array<juce::Slider, 14> knobs;
     std::array<std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment>, 14> attach;
-    juce::ComboBox presets;
+    juce::TextButton presets;
     juce::TextButton prev { "<" }, next { ">" }, themeButton, sizeButton, saveButton { "SAVE" };
     juce::TextEditor nameBox;
+    juce::TextButton saveOk { "GUARDAR" };
+    std::array<Readout, 11> readouts;
     juce::StringArray userNames;
     Keys keyboard;
 };

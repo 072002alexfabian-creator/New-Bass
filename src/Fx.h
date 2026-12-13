@@ -9,6 +9,7 @@ struct FxParams     // mismo orden que la tabla fxSpecs de Plugin.cpp
     float dimOn, size, dimMix;
     float eqOn, f1, q1, g1, f2, q2, g2;
     float distOn, type, drive, distMix, fmode, ftype, ffreq, fq;
+    float width;
 };
 constexpr int numFx = (int) (sizeof (FxParams) / sizeof (float));
 
@@ -60,13 +61,13 @@ public:
     {
         sr = (float) rate;
         for (auto& b : buffer) b.assign ((size_t) (sr * 0.06f) + 4, 0.0f);
-        write = 0; lfo = 0; filter = {}; wetHp = {}; eq = {};
+        write = 0; lfo = 0; filter = {}; wetHp = {}; eq = {}; widthHp = {};
     }
 
     void process (float* left, float* right, int n, const FxParams& p)
     {
         const bool hyper = p.hyperOn > 0.5f, dim = p.dimOn > 0.5f, eqOn = p.eqOn > 0.5f, dist = p.distOn > 0.5f;
-        if (! (hyper || dim || eqOn || dist)) return;
+        if (! (hyper || dim || eqOn || dist || p.width > 0.001f)) return;
 
         for (auto& ch : eq) { ch[0].peak (p.f1, p.q1, p.g1, sr); ch[1].peak (p.f2, p.q2, p.g2, sr); }
         const int type = (int) std::lround (p.type), fmode = (int) std::lround (p.fmode), ftype = (int) std::lround (p.ftype);
@@ -119,6 +120,16 @@ public:
                 io[c] += wet[c] - wetHp[(size_t) c].low (wet[c], gw);   // graves en mono
                 if (eqOn) io[c] = eq[(size_t) c][1].process (eq[(size_t) c][0].process (io[c]));
             }
+            // Ancho: copia retrasada de los medios, sumada a un lado y restada al otro.
+            // Los graves quedan al centro y en mono no cambia nada.
+            buffer[2][write] = 0.5f * (io[0] + io[1]);
+            if (p.width > 0.001f)
+            {
+                float side = read (buffer[2], 11.0f * ms);
+                side -= widthHp.low (side, gw * 1.6f);
+                io[0] += side * p.width * 0.9f;
+                io[1] -= side * p.width * 0.9f;
+            }
             write = (write + 1) % buffer[0].size();
             left[s]  = limit (io[0]);
             right[s] = limit (io[1]);
@@ -150,7 +161,8 @@ private:
 
     float sr = 44100, lfo = 0;
     size_t write = 0;
-    std::array<std::vector<float>, 2> buffer;
+    std::array<std::vector<float>, 3> buffer;
+    OnePole widthHp;
     std::array<Svf, 2> filter {};
     std::array<OnePole, 2> wetHp {};
     std::array<std::array<Biquad, 2>, 2> eq {};

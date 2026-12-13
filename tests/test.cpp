@@ -96,13 +96,67 @@ int main()
         juce::FileOutputStream out2 (f2);
         juce::PNGImageFormat().writeImageToStream (e->createComponentSnapshot (e->getLocalBounds()), out2);
     }
+    // pegada y ancho al maximo: sin picos fuera de rango y en mono igual que antes
+    for (auto id : { "bounce", "width", "sub" }) p.apvts.getParameter (id)->setValueNotifyingHost (1.0f);
+    p.prepareToPlay (48000, 512);
+    for (int block = 0; block < 100; ++block)
+    {
+        juce::MidiBuffer mm;
+        if (block == 0) mm.addEvent (juce::MidiMessage::noteOn (1, 40, 1.0f), 0);
+        p.processBlock (b, mm);
+        for (int s = 0; s < 512; ++s)
+            if (! std::isfinite (b.getSample (0, s)) || std::abs (b.getSample (0, s)) > 1.0f) ++bad;
+    }
     p.loadFactory (13);
     if (p.apvts.getParameter ("distOn")->getValue() > 0.5f) ++bad;
+    {   // guardar desde los botones: SAVE y GUARDAR, sin teclear nada
+        e.reset (p.createEditor());
+        auto click = [&e] (const juce::String& text)
+        {
+            for (auto* c : e->getChildComponent (0)->getChildren())
+                if (auto* btn = dynamic_cast<juce::TextButton*> (c))
+                    if (btn->getButtonText() == text) { btn->onClick(); return; }
+        };
+        p.loadFactory (13);
+        click ("SAVE"); click ("GUARDAR");
+        if (p.userName.isEmpty() || ! BobBass::userFolder().getChildFile (p.userName + ".xml").existsAsFile()) ++bad;
+        std::printf ("guardado: %s\n", p.userName.toRawUTF8());
+        p.loadFactory (13);
+    }
+    {   // ventana de presets
+        p.theme = 0;
+        e.reset (p.createEditor());
+        for (auto* c : e->getChildComponent (0)->getChildren())
+            if (auto* btn = dynamic_cast<juce::TextButton*> (c))
+                if (btn->getButtonText() == p.getProgramName (p.getCurrentProgram())) btn->onClick();
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (100);
+        juce::File f ("/tmp/bob_browser.png"); f.deleteFile();
+        juce::FileOutputStream out (f);
+        juce::PNGImageFormat().writeImageToStream (e->createComponentSnapshot (e->getLocalBounds()), out);
+    }
     for (int z = 50; z <= 100; z += 10)        // cada tamano de ventana
     {
         p.zoom = z;
         e.reset (p.createEditor());
         if (e->getWidth() != 8 * z || e->getHeight() != 5 * z) ++bad;
+    }
+    {   // muestra de audio del ultimo preset, con un ritmo de ejemplo
+        p.loadFactory (bob::numPresets - 1);
+        p.prepareToPlay (48000, 500);
+        juce::File f ("/tmp/muestra.wav"); f.deleteFile();
+        juce::WavAudioFormat wav;
+        std::unique_ptr<juce::AudioFormatWriter> w (wav.createWriterFor (new juce::FileOutputStream (f), 48000, 2, 16, {}, 0));
+        juce::AudioBuffer<float> a (2, 500);
+        const int notes[8] = { 57, 57, 60, 57, 53, 53, 55, 52 };
+        for (int block = 0; block < 96 * 8; ++block)        // 8 s, 120 BPM en corcheas
+        {
+            juce::MidiBuffer mm;
+            const int step = block / 24;
+            if (block % 24 == 0)  mm.addEvent (juce::MidiMessage::noteOn  (1, notes[step % 8], 0.95f), 0);
+            if (block % 24 == 18) mm.addEvent (juce::MidiMessage::noteOff (1, notes[step % 8]), 0);
+            p.processBlock (a, mm);
+            w->writeFromAudioSampleBuffer (a, 0, 500);
+        }
     }
     std::printf ("presets=%d fallos=%d\n", bob::numPresets, bad);
     return bad == 0 ? 0 : 1;
