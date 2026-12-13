@@ -12,6 +12,7 @@ struct Params
 {
     float punch, grosor, wave, lp, hp, chorus;                       // controles visibles
     float unison, detune, sub, cutoff, reso, envAmt, decay, sustain, release, glide, attack;  // del preset
+    float oct = 0;
 };
 
 inline float polyBlep (float t, float dt)
@@ -89,7 +90,7 @@ struct Filter18
 class Engine
 {
 public:
-    static constexpr int maxUnison = 5;
+    static constexpr int maxUnison = 8;
 
     void prepare (double rate)
     {
@@ -153,6 +154,7 @@ public:
         const float cDec  = std::exp (-1.0f / (0.004f * sr));
         const float fDec  = std::exp (-1.0f / (std::max (0.02f, p.decay * 0.7f) * sr));
         const float gHp   = coeff (p.hp), gLp = coeff (p.lp);
+        const float octave = std::pow (2.0f, std::round (p.oct));
         const float gShelf = coeff (160.0f), gBbd = coeff (8500.0f), gWet = coeff (180.0f);
         const float drive = 1.0f + 2.2f * p.grosor;
         const float rate  = 0.513f + 0.35f * p.chorus;   // Juno: I = 0.513 Hz, II = 0.863 Hz
@@ -172,7 +174,7 @@ public:
             else if (stage == 2) amp += (p.sustain - amp) * aDec;
             else                 amp += (0.0f - amp) * aRel;
 
-            const float f = freq * (1.0f + p.punch * 3.0f * penv);
+            const float f = freq * octave * (1.0f + p.punch * 3.0f * penv);
             float osc = 0;
             for (int v = 0; v < voices; ++v)
             {

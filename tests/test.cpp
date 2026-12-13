@@ -58,6 +58,46 @@ int main()
         juce::FileOutputStream out (f);
         juce::PNGImageFormat().writeImageToStream (img, out);
     }
+    // todos los efectos encendidos a tope
+    for (auto id : { "hyperOn", "dimOn", "eqOn", "distOn" }) p.apvts.getParameter (id)->setValueNotifyingHost (1.0f);
+    for (auto id : { "g1", "g2", "drive", "unison" })        p.apvts.getParameter (id)->setValueNotifyingHost (1.0f);
+    p.apvts.getParameter ("oct")->setValueNotifyingHost (0.0f);
+    for (int t = 0; t < 5; ++t)
+    {
+        p.apvts.getParameter ("type")->setValueNotifyingHost ((float) t / 4.0f);
+        p.prepareToPlay (48000, 512);
+        for (int block = 0; block < 100; ++block)
+        {
+            juce::MidiBuffer mm;
+            if (block == 0) mm.addEvent (juce::MidiMessage::noteOn (1, 40, 1.0f), 0);
+            p.processBlock (b, mm);
+            for (int c = 0; c < 2; ++c)
+                for (int s = 0; s < 512; ++s)
+                    if (! std::isfinite (b.getSample (c, s)) || std::abs (b.getSample (c, s)) > 1.0f) ++bad;
+        }
+    }
+    {
+        p.theme = 1; p.zoom = 100;
+        e.reset (p.createEditor());
+        for (auto* c : e->getChildComponent (0)->getChildren())
+            if (auto* btn = dynamic_cast<juce::TextButton*> (c))
+                if (btn->getButtonText() == "FX") btn->onClick();
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (80);
+        juce::File f ("/tmp/bob_fx.png"); f.deleteFile();
+        juce::FileOutputStream out (f);
+        juce::PNGImageFormat().writeImageToStream (e->createComponentSnapshot (e->getLocalBounds()), out);
+        p.theme = 2;
+        e.reset (p.createEditor());
+        for (auto* c : e->getChildComponent (0)->getChildren())
+            if (auto* btn = dynamic_cast<juce::TextButton*> (c))
+                if (btn->getButtonText() == "FX") btn->onClick();
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (80);
+        juce::File f2 ("/tmp/bob_fx_light.png"); f2.deleteFile();
+        juce::FileOutputStream out2 (f2);
+        juce::PNGImageFormat().writeImageToStream (e->createComponentSnapshot (e->getLocalBounds()), out2);
+    }
+    p.loadFactory (13);
+    if (p.apvts.getParameter ("distOn")->getValue() > 0.5f) ++bad;
     for (int z = 50; z <= 100; z += 10)        // cada tamano de ventana
     {
         p.zoom = z;

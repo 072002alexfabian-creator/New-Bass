@@ -2,12 +2,13 @@
 #include <juce_audio_utils/juce_audio_utils.h>
 #include <atomic>
 #include "Presets.h"
+#include "Fx.h"
 
 class BobBass : public juce::AudioProcessor
 {
 public:
     BobBass();
-    void prepareToPlay (double rate, int) override { engine.prepare (rate); }
+    void prepareToPlay (double rate, int) override { engine.prepare (rate); fx.prepare (rate); }
     void releaseResources() override {}
     bool isBusesLayoutSupported (const BusesLayout& l) const override
     { return l.getMainOutputChannelSet() == juce::AudioChannelSet::stereo(); }
@@ -39,6 +40,11 @@ public:
     std::atomic<int> program { 0 }, lastNote { -1 }, theme { 0 }, zoom { 100 };
 
 private:
+    void resetFx();
     bob::Engine engine;
-    std::array<std::atomic<float>*, 17> raw {};
+    bob::Fx fx;
+    std::atomic<float>* gainDb = nullptr;
+    float lastGain = 1.0f;
+    std::array<std::atomic<float>*, bob::numFx> fxRaw {};
+    std::array<std::atomic<float>*, 18> raw {};
 };
