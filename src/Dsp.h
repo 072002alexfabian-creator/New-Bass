@@ -14,7 +14,7 @@ struct Params
     float unison, detune, sub, cutoff, reso, envAmt, decay, sustain, release, glide, attack;  // del preset
     float oct = 0;
     float level = 1;     // menos de 1 = mas limpio (no satura la salida)
-    float bounce = 0;    // golpe de tono tipo kick / pelota que rebota
+    float bounce = 0;    // TRANSIENT: click y golpe de kick al empezar la nota
 };
 
 inline float polyBlep (float t, float dt)
@@ -116,6 +116,7 @@ public:
     void noteOn (int note, float velocity)
     {
         remove (note);
+        age = 0; clickPhase = 0;
         const bool legato = held > 0;
         if (held == (int) stack.size()) remove (stack[0]);
         stack[(size_t) held++] = note;
@@ -126,7 +127,6 @@ public:
         {
             freq = target;
             stage = 1; fenv = penv = click = 1.0f;
-            age = 0;
             if (amp < 0.01f) subPhase = 0;     // el sub arranca siempre igual
         }
     }
@@ -178,13 +178,20 @@ public:
             else if (stage == 2) amp += (p.sustain - amp) * aDec;
             else                 amp += (0.0f - amp) * aRel;
 
-            // caida rapida como un kick y dos rebotes cada vez mas pequenos
-            float semis = 0;
-            if (p.bounce > 0.0f && age < sr)
+            // TRANSIENT, parte 1: caida de tono muy corta, el "cuerpo" del kick
+            float semis = 0, tick = 0;
+            if (p.bounce > 0.0f && age < sr * 0.25f)
             {
                 const float t = age / sr;
-                semis = p.bounce * (24.0f * std::exp (-t / 0.03f)
-                                    + 9.0f * std::exp (-t / 0.11f) * std::abs (std::sin (pi * t / 0.075f)));
+                semis = 30.0f * p.bounce * p.bounce * std::exp (-t / 0.018f);
+                // parte 2: el "tic" del mazo, alrededor de 2 kHz, con una pizca de ruido
+                clickPhase += (2000.0f + 2200.0f * std::exp (-t / 0.0015f)) / sr;
+                if (clickPhase >= 1.0f) clickPhase -= 1.0f;
+                seed = seed * 1664525u + 1013904223u;
+                const float noise = (float) (seed >> 9) / 4194304.0f - 1.0f;
+                const float attack = std::min (1.0f, t / 0.0004f);
+                tick = p.bounce * attack * (0.55f * std::sin (2.0f * pi * clickPhase) * std::exp (-t / 0.006f)
+                                            + 0.18f * noise * std::exp (-t / 0.0018f));
                 age += 1.0f;
             }
             const float f = freq * octave * (1.0f + p.punch * 3.0f * penv)
@@ -225,11 +232,12 @@ public:
             // el sub entra limpio: sin saturacion, filtros ni chorus
             const float sub = std::sin (2.0f * pi * subPhase) * p.sub * 0.75f * amp * vel;
             x += sub;
+            x += tick * vel;       // limpio y sin pasar por el LP
 
             // Chorus: retardo BBD con LFO triangular invertido en cada lado
             lfo += rate / sr; if (lfo >= 1.0f) lfo -= 1.0f;
             const float tri = lfo < 0.5f ? 4.0f * lfo - 1.0f : 3.0f - 4.0f * lfo;
-            delayL[write] = delayR[write] = x - sub;
+            delayL[write] = delayR[write] = x - sub - tick * vel;
             float wl = bbdL.low (read (delayL, (3.5f + 1.85f * tri) * 0.001f * sr), gBbd);
             float wr = bbdR.low (read (delayR, (3.5f - 1.85f * tri) * 0.001f * sr), gBbd);
             wl -= wetHpL.low (wl, gWet);   // los graves quedan en mono
@@ -265,7 +273,8 @@ private:
     }
 
     float sr = 44100, freq = 55, target = 55, vel = 1, amp = 0, fenv = 0, penv = 0, click = 0;
-    float subPhase = 0, lfo = 0, glideTime = 0, age = 0;
+    float subPhase = 0, lfo = 0, glideTime = 0, age = 1.0e9f, clickPhase = 0;
+    unsigned int seed = 1;
     int stage = 0, held = 0;
     bool gate = false;
     size_t write = 0;

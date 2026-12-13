@@ -158,6 +158,25 @@ int main()
             w->writeFromAudioSampleBuffer (a, 0, 500);
         }
     }
+    {   // muestra del TRANSIENT: 4 notas al 0%, 4 al 50% y 4 al 100%
+        p.loadFactory (0);
+        p.prepareToPlay (48000, 500);
+        juce::File f ("/tmp/transient.wav"); f.deleteFile();
+        juce::WavAudioFormat wav;
+        std::unique_ptr<juce::AudioFormatWriter> w (wav.createWriterFor (new juce::FileOutputStream (f), 48000, 2, 16, {}, 0));
+        juce::AudioBuffer<float> a (2, 500);
+        for (int block = 0; block < 48 * 12; ++block)
+        {
+            const int note = block / 48;
+            if (block % 48 == 0)
+                p.apvts.getParameter ("bounce")->setValueNotifyingHost (0.5f * (float) (note / 4));
+            juce::MidiBuffer mm;
+            if (block % 48 == 0)  mm.addEvent (juce::MidiMessage::noteOn  (1, 36, 0.95f), 0);
+            if (block % 48 == 36) mm.addEvent (juce::MidiMessage::noteOff (1, 36), 0);
+            p.processBlock (a, mm);
+            w->writeFromAudioSampleBuffer (a, 0, 500);
+        }
+    }
     std::printf ("presets=%d fallos=%d\n", bob::numPresets, bad);
     return bad == 0 ? 0 : 1;
 }

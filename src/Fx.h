@@ -9,7 +9,7 @@ struct FxParams     // mismo orden que la tabla fxSpecs de Plugin.cpp
     float dimOn, size, dimMix;
     float eqOn, f1, q1, g1, f2, q2, g2;
     float distOn, type, drive, distMix, fmode, ftype, ffreq, fq;
-    float width;
+    float width, shape1, shape2, kickOn;
 };
 constexpr int numFx = (int) (sizeof (FxParams) / sizeof (float));
 
@@ -17,6 +17,29 @@ struct Biquad
 {
     float b0 = 1, b1 = 0, b2 = 0, a1 = 0, a2 = 0, z1 = 0, z2 = 0;
 
+    // forma: 0 = repisa (shelf), 1 = campana, 2 = corte. high = banda derecha
+    void set (int shape, bool high, float freq, float q, float db, float sr)
+    {
+        if (shape == 1) { peak (freq, q, db, sr); return; }
+        const float w = 2.0f * pi * std::min (freq, sr * 0.45f) / sr, c = std::cos (w);
+        const float al = std::sin (w) / (2.0f * std::min (q, shape == 0 ? 1.2f : 8.0f));
+        float n0, n1, n2, d0, d1, d2;
+        if (shape == 2)
+        {
+            const float k = high ? 1.0f - c : 1.0f + c;       // banda derecha: pasa graves
+            n0 = k * 0.5f; n1 = high ? k : -k; n2 = n0;
+            d0 = 1.0f + al; d1 = -2.0f * c; d2 = 1.0f - al;
+        }
+        else
+        {
+            const float A = std::pow (10.0f, db / 40.0f), r = 2.0f * std::sqrt (A) * al;
+            const float s = high ? -1.0f : 1.0f;
+            n0 = A * ((A + 1) - s * (A - 1) * c + r);  n1 = s * 2 * A * ((A - 1) - s * (A + 1) * c);
+            n2 = A * ((A + 1) - s * (A - 1) * c - r);  d0 = (A + 1) + s * (A - 1) * c + r;
+            d1 = -s * 2 * ((A - 1) + s * (A + 1) * c); d2 = (A + 1) + s * (A - 1) * c - r;
+        }
+        b0 = n0 / d0; b1 = n1 / d0; b2 = n2 / d0; a1 = d1 / d0; a2 = d2 / d0;
+    }
     void peak (float freq, float q, float db, float sr)
     {
         const float A = std::pow (10.0f, db / 40.0f), w = 2.0f * pi * std::min (freq, sr * 0.45f) / sr;
@@ -61,7 +84,7 @@ public:
     {
         sr = (float) rate;
         for (auto& b : buffer) b.assign ((size_t) (sr * 0.06f) + 4, 0.0f);
-        write = 0; lfo = 0; filter = {}; wetHp = {}; eq = {}; widthHp = {};
+        write = 0; lfo = 0; filter = {}; wetHp = {}; eq = {}; widthHp = {}; widthHp2 = {};
     }
 
     void process (float* left, float* right, int n, const FxParams& p)
@@ -69,7 +92,8 @@ public:
         const bool hyper = p.hyperOn > 0.5f, dim = p.dimOn > 0.5f, eqOn = p.eqOn > 0.5f, dist = p.distOn > 0.5f;
         if (! (hyper || dim || eqOn || dist || p.width > 0.001f)) return;
 
-        for (auto& ch : eq) { ch[0].peak (p.f1, p.q1, p.g1, sr); ch[1].peak (p.f2, p.q2, p.g2, sr); }
+        for (auto& ch : eq) { ch[0].set ((int) std::lround (p.shape1), false, p.f1, p.q1, p.g1, sr);
+                              ch[1].set ((int) std::lround (p.shape2), true,  p.f2, p.q2, p.g2, sr); }
         const int type = (int) std::lround (p.type), fmode = (int) std::lround (p.fmode), ftype = (int) std::lround (p.ftype);
         const int voices = std::clamp ((int) std::lround (p.voices), 1, 7);
         const float g  = std::tan (pi * std::min (p.ffreq, sr * 0.45f) / sr), k = 1.0f / std::max (0.3f, p.fq);
@@ -120,15 +144,16 @@ public:
                 io[c] += wet[c] - wetHp[(size_t) c].low (wet[c], gw);   // graves en mono
                 if (eqOn) io[c] = eq[(size_t) c][1].process (eq[(size_t) c][0].process (io[c]));
             }
-            // Ancho: copia retrasada de los medios, sumada a un lado y restada al otro.
-            // Los graves quedan al centro y en mono no cambia nada.
+            // ANCHO para bajo: solo se abren los armonicos (desde ~250 Hz). El sub y el
+            // golpe quedan en el centro, y al sumar a mono vuelve el sonido original.
             buffer[2][write] = 0.5f * (io[0] + io[1]);
             if (p.width > 0.001f)
             {
-                float side = read (buffer[2], 11.0f * ms);
-                side -= widthHp.low (side, gw * 1.6f);
-                io[0] += side * p.width * 0.9f;
-                io[1] -= side * p.width * 0.9f;
+                float side = read (buffer[2], 7.3f * ms) - 0.7f * read (buffer[2], 15.1f * ms);
+                side -= widthHp.low (side, gw * 1.7f);
+                side -= widthHp2.low (side, gw * 1.7f);
+                io[0] += side * p.width;
+                io[1] -= side * p.width;
             }
             write = (write + 1) % buffer[0].size();
             left[s]  = limit (io[0]);
@@ -162,7 +187,7 @@ private:
     float sr = 44100, lfo = 0;
     size_t write = 0;
     std::array<std::vector<float>, 3> buffer;
-    OnePole widthHp;
+    OnePole widthHp, widthHp2;
     std::array<Svf, 2> filter {};
     std::array<OnePole, 2> wetHp {};
     std::array<std::array<Biquad, 2>, 2> eq {};

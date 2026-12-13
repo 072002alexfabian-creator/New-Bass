@@ -11,7 +11,7 @@ const Spec specs[20] = {
     {"unison","Unison",1,8,0}, {"detune","Desafinado",0,50,0}, {"sub","Sub",0,1,0},
     {"cutoff","Filtro",60,8000,700}, {"reso","Resonancia",0,0.9f,0}, {"envamt","Env filtro",0,5,0},
     {"decay","Decay",0.02f,2,0.3f}, {"sustain","Sustain",0,1,0}, {"release","Release",0.01f,2,0.2f},
-    {"glide","Glide",0,0.3f,0}, {"attack","Attack",0.001f,2,0.15f}, {"oct","Octava",-3,3,0}, {"level","Nivel",0.2f,1,0}, {"bounce","Rebote",0,1,0}
+    {"glide","Glide",0,0.3f,0}, {"attack","Attack",0.001f,2,0.15f}, {"oct","Octava",-3,3,0}, {"level","Nivel",0.2f,1,0}, {"bounce","Transient",0,1,0}
 };
 
 struct FxSpec { const char* id; const char* name; float lo, hi, mid, def; const char* choices; };
@@ -27,7 +27,9 @@ const FxSpec fxSpecs[bob::numFx] = {
     {"drive","Drive",0,1,0,0.35f,nullptr}, {"distmix","Dist Mix",0,1,0,1,nullptr},
     {"fmode","Filtro",0,2,0,0,"Off,Pre,Post"}, {"ftype","Tipo filtro",0,2,0,0,"LP,BP,HP"},
     {"ffreq","Dist Freq",40,12000,700,330,nullptr}, {"fq","Dist Q",0.3f,8,1.5f,1.9f,nullptr},
-    {"width","Ancho",0,1,0,0,nullptr}
+    {"width","Ancho",0,1,0,0,nullptr},
+    {"shape1","EQ Forma 1",0,2,0,1,"Shelf,Bell,Cut"}, {"shape2","EQ Forma 2",0,2,0,1,"Shelf,Bell,Cut"},
+    {"kickOn","Kick y Ancho",0,1,0,1,nullptr}
 };
 
 float presetValue (int preset, int i)
@@ -60,7 +62,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout layout()
             l.add (std::make_unique<juce::AudioParameterChoice> (id, f.name,
                        juce::StringArray::fromTokens (f.choices, ",", ""), (int) f.def));
         else if (juce::String (f.id).endsWith ("On"))
-            l.add (std::make_unique<juce::AudioParameterBool> (id, f.name, false));
+            l.add (std::make_unique<juce::AudioParameterBool> (id, f.name, f.def > 0.5f));
         else
         {
             juce::NormalisableRange<float> r (f.lo, f.hi, juce::String (f.id) == "voices" ? 1.0f : 0.0f);
@@ -151,6 +153,11 @@ void BobBass::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer& 
 
     auto* l = buffer.getWritePointer (0);
     auto* r = buffer.getWritePointer (1);
+    bob::FxParams e;
+    auto* fxValues = reinterpret_cast<float*> (&e);
+    for (int i = 0; i < bob::numFx; ++i) fxValues[i] = fxRaw[(size_t) i]->load();
+    if (e.kickOn < 0.5f) { p.bounce = 0.0f; e.width = 0.0f; }     // comparar con y sin
+
     int pos = 0;
     for (const auto meta : midi)
     {
@@ -164,9 +171,6 @@ void BobBass::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer& 
     }
     engine.render (l + pos, r + pos, n - pos, p);
 
-    bob::FxParams e;
-    auto* fxValues = reinterpret_cast<float*> (&e);
-    for (int i = 0; i < bob::numFx; ++i) fxValues[i] = fxRaw[(size_t) i]->load();
     fx.process (l, r, n, e);
     const float gain = juce::Decibels::decibelsToGain (gainDb->load());
     buffer.applyGainRamp (0, n, lastGain, gain);      // sin chasquidos al moverla
@@ -321,6 +325,65 @@ void tornFrame (juce::Graphics& g, juce::Rectangle<float> r, float thick, juce::
     ring (thick - 1.2f, 3.5f, paper);
 }
 
+// Cielo estrellado; con tiempo > 0 las estrellas titilan
+void starfield (juce::Graphics& g, float w, float h, int count, float time)
+{
+    juce::Random rnd (99);
+    for (int i = 0; i < count; ++i)
+    {
+        const float x = rnd.nextFloat() * w, y = rnd.nextFloat() * h, phase = rnd.nextFloat() * 6.28f;
+        const float size = 0.8f + 1.8f * std::pow (rnd.nextFloat(), 3.0f);
+        const float glow = 0.55f + 0.4f * std::sin (time + phase);
+        const juce::uint32 tone = i % 11 == 0 ? 0xffffd9a0 : i % 7 == 0 ? 0xffa8c8ff : 0xffffffff;
+        g.setColour (juce::Colour (tone).withAlpha (juce::jlimit (0.1f, 1.0f, glow)));
+        g.fillEllipse (x, y, size, size);
+        if (size > 2.2f)
+        {
+            g.drawLine (x - 3, y + size / 2, x + size + 3, y + size / 2, 0.6f);
+            g.drawLine (x + size / 2, y - 3, x + size / 2, y + size + 3, 0.6f);
+        }
+    }
+}
+
+// Letras infladas tipo burbuja de agua, con brillo y gotitas
+void bubbleText (juce::Graphics& g, const juce::String& text, float x, float baseY, float height, juce::Colour colour)
+{
+    const auto font = din (height);
+    float at = x;
+    for (int i = 0; i < text.length(); ++i)
+    {
+        const auto ch = juce::String::charToString (text[i]);
+        if (ch == " ") { at += height * 0.28f; continue; }
+        juce::GlyphArrangement glyph;
+        glyph.addLineOfText (font, ch, 0.0f, 0.0f);
+        juce::Path p;
+        glyph.createPath (p);
+        const auto b = p.getBounds();
+        const float width = b.getWidth() * 1.18f;
+        p.applyTransform (juce::AffineTransform::translation (-b.getCentreX(), -b.getCentreY())
+                              .scaled (1.18f, 1.0f)
+                              .rotated (i % 2 == 0 ? -0.08f : 0.08f)
+                              .translated (at + width * 0.5f, baseY + (i % 2 == 0 ? -1.0f : 1.0f)));
+        auto round = [] (float t) { return juce::PathStrokeType (t, juce::PathStrokeType::curved, juce::PathStrokeType::rounded); };
+        g.setColour (colour.darker (1.3f));
+        g.strokePath (p, round (height * 0.30f));
+        g.setColour (colour);
+        g.strokePath (p, round (height * 0.17f));
+        const auto box = p.getBounds();
+        g.setGradientFill (juce::ColourGradient (colour.brighter (0.8f), 0, box.getY(), colour, 0, box.getBottom(), false));
+        g.fillPath (p);
+        g.setColour (juce::Colours::white.withAlpha (0.95f));
+        g.fillEllipse (box.getX() + 0.5f, box.getY() + 0.5f, height * 0.13f, height * 0.09f);
+        at += width + height * 0.17f;
+    }
+    g.setColour (colour);                                 // salpicaduras
+    g.fillEllipse (at + 2, baseY - height * 0.40f, 5, 7);
+    g.fillEllipse (at + 8, baseY - height * 0.12f, 4, 4);
+    g.fillEllipse (at + 1, baseY + height * 0.18f, 3, 3);
+    g.setColour (juce::Colours::white);
+    g.fillEllipse (at + 3, baseY - height * 0.37f, 1.8f, 1.8f);
+}
+
 class Look : public juce::LookAndFeel_V4
 {
 public:
@@ -418,13 +481,27 @@ public:
 
     void drawToggleButton (juce::Graphics& g, juce::ToggleButton& b, bool, bool) override
     {
-        const auto c = b.getLocalBounds().toFloat().getCentre();
-        g.setColour (b.getToggleState() ? tintOf (b, juce::Colour (t.accent)) : juce::Colour (t.ink).withAlpha (0.4f));
-        g.fillEllipse (c.x - 11, c.y - 11, 22, 22);
-        g.setColour (juce::Colour (t.panel));
-        g.drawEllipse (c.x - 6, c.y - 6, 12, 12, 2.0f);
-        g.fillRect (c.x - 3, c.y - 9, 6.0f, 6.0f);
-        g.drawLine (c.x, c.y - 9, c.x, c.y - 1, 2.2f);
+        const bool on = b.getToggleState();
+        const auto colour = tintOf (b, juce::Colour (t.accent));
+        const auto face = on ? colour : juce::Colour (0xff6c6c76);
+        const float depth = on ? 2.0f : 5.0f;                 // encendido = hundido
+        auto r = b.getLocalBounds().toFloat().reduced (3).withTrimmedBottom (3).withTrimmedRight (1);
+        g.setColour (juce::Colours::black.withAlpha (0.45f));
+        g.fillRoundedRectangle (r.translated (3, 7), 5);
+        g.setColour (face.darker (1.1f));
+        g.fillRoundedRectangle (r.translated (0, 5), 5);      // canto del boton
+        const auto top = r.translated (0, 5 - depth);
+        g.setGradientFill (juce::ColourGradient (face.brighter (0.7f), top.getX(), top.getY(),
+                                                 face.darker (0.25f), top.getRight(), top.getBottom(), false));
+        g.fillRoundedRectangle (top, 5);
+        g.setColour (juce::Colours::white.withAlpha (0.7f));
+        g.fillRoundedRectangle (top.getX() + 3, top.getY() + 2.5f, top.getWidth() * 0.5f, 3.0f, 1.5f);
+        g.setColour (on ? juce::Colour (0xff14141a) : juce::Colour (0xffe8e8ee));
+        const auto c = top.getCentre().translated (0, 1);
+        juce::Path ring;
+        ring.addCentredArc (c.x, c.y, 5.5f, 5.5f, 0.0f, 0.7f, juce::MathConstants<float>::twoPi - 0.7f, true);
+        g.strokePath (ring, juce::PathStrokeType (2.0f));
+        g.drawLine (c.x, c.y - 7.5f, c.x, c.y - 1.0f, 2.2f);
     }
 
     // Perilla negra brillante con escala. El tamano decide si lleva numeros.
@@ -607,6 +684,30 @@ private:
     bool frame = false;
 };
 
+// Dibujito de forma de filtro: repisa, campana o corte
+class ShapeButton : public juce::Button
+{
+public:
+    ShapeButton() : juce::Button ("forma") {}
+    int shape = 0;
+    bool high = false, lit = false;
+    juce::Colour colour;
+
+    void paintButton (juce::Graphics& g, bool over, bool) override
+    {
+        const auto r = getLocalBounds().toFloat();
+        if (lit || over) { g.setColour (colour.withAlpha (lit ? 0.28f : 0.12f)); g.fillRoundedRectangle (r.reduced (1), 4); }
+        const float w = r.getWidth(), m = r.getCentreY();
+        auto x = [&] (float f) { return high ? w - f * w : f * w; };
+        g.setColour (lit ? colour : juce::Colour (0xff8a8a94));
+        juce::Path p;
+        if (shape == 0)      { p.startNewSubPath (x (.1f), m - 6); p.lineTo (x (.4f), m - 6); p.lineTo (x (.65f), m + 3); p.lineTo (x (.9f), m + 3); }
+        else if (shape == 1) { p.startNewSubPath (x (.1f), m + 4); p.lineTo (x (.32f), m + 4); p.lineTo (x (.5f), m - 7); p.lineTo (x (.68f), m + 4); p.lineTo (x (.9f), m + 4); }
+        else                 { p.startNewSubPath (x (.15f), m + 7); p.quadraticTo (x (.22f), m - 5, x (.5f), m - 5); p.lineTo (x (.9f), m - 5); }
+        g.strokePath (p, juce::PathStrokeType (2.2f));
+    }
+};
+
 class FxPage : public juce::Component
 {
 public:
@@ -625,10 +726,28 @@ public:
         knob ("voices", "UNISON", 162, 48, popupParent, true);
         knob ("hmix", "MIX", 230, 40, popupParent);
         knob ("size", "SIZE", 336, 40, popupParent);      knob ("dmix", "MIX", 424, 40, popupParent);
-        knob ("bounce", "REBOTE", 558, 40, popupParent);  knob ("width", "ANCHO", 668, 40, popupParent);
+        knob ("bounce", "TRANSIENT", 558, 40, popupParent);  knob ("width", "ANCHO", 668, 40, popupParent);
         knob ("f1", "FREQ", 60, 160, popupParent);        knob ("q1", "Q", 138, 160, popupParent);
         knob ("g1", "GAIN", 216, 160, popupParent);       knob ("f2", "FREQ", 510, 160, popupParent);
         knob ("q2", "Q", 588, 160, popupParent);          knob ("g2", "GAIN", 666, 160, popupParent);
+        for (int i = 0; i < 6; ++i)
+        {
+            auto& b = shapes[(size_t) i];
+            b.shape = i % 3; b.high = i >= 3;
+            b.setBounds (i < 3 ? 303 : 465, 145 + (i % 3) * 29, 28, 26);
+            b.onClick = [this, i]
+            {
+                auto* param = proc.apvts.getParameter (i < 3 ? "shape1" : "shape2");
+                param->beginChangeGesture();
+                param->setValueNotifyingHost (param->convertTo0to1 ((float) (i % 3)));
+                param->endChangeGesture();
+                repaint();
+            };
+            addAndMakeVisible (b);
+        }
+        kickPower.setBounds (734, 10, 30, 30);
+        addAndMakeVisible (kickPower);
+        kickAttach = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (p.apvts, "kickOn", kickPower);
         combo ("type", { 20, 312, 140, 30 });
         knob ("drive", "DRIVE", 182, 286, popupParent);   knob ("distmix", "MIX", 262, 286, popupParent);
         combo ("fmode", { 348, 296, 82, 28 });            combo ("ftype", { 348, 334, 82, 28 });
@@ -639,6 +758,12 @@ public:
     {
         const juce::Colour ink (look.t.ink);
         g.fillAll (juce::Colour (look.t.bg).darker (0.15f));
+        juce::Random grain (11);                      // misma textura que la pantalla principal
+        for (int i = 0; i < 1800; ++i)
+        {
+            g.setColour ((i % 2 ? ink : juce::Colours::black).withAlpha (0.07f));
+            g.fillRect (grain.nextFloat() * 776, grain.nextFloat() * 376, 1.6f, 1.6f);
+        }
         g.setColour (ink);
         const juce::Rectangle<float> cards[5] = { { 4, 4, 292, 121 }, { 304, 4, 194, 121 },
                                                   { 4, 129, 768, 117 }, { 4, 254, 768, 117 }, { 506, 4, 266, 121 } };
@@ -648,13 +773,16 @@ public:
             sketchBox (g, cards[i], 2.4f);
         }
 
-        g.setFont (din (24.0f));
-        auto title = [&] (int section, const char* text, int x, int y)
+        if (! isLight())
+            starfield (g, 776, 376, 260, (float) juce::Time::getMillisecondCounter() * 0.003f);
+        auto title = [&] (int section, const char* text, float x, float y)
         {
-            g.setColour (sectionColour (section));
-            thick (g, text, x, y, 160, 28, juce::Justification::centredLeft);
+            bubbleText (g, text, x, y, section == 1 ? 25.0f : section == 4 ? 27.0f : 29.0f, sectionColour (section));
         };
-        title (0, "HYPER", 50, 14); title (1, "DIMENSION", 352, 14); title (2, "EQ", 50, 139); title (3, "DISTORTION", 50, 264); title (4, "PEGADA + ANCHO", 520, 14);
+        title (0, "HYPER", 52, 27); title (1, "DIMENSION", 353, 27); title (2, "EQ", 52, 152);
+        title (3, "DISTORTION", 52, 277); title (4, "KICK + ANCHO", 517, 27);
+
+        drawCritters (g);
 
         g.setColour (ink);
         g.setFont (din (17.0f));
@@ -665,14 +793,21 @@ public:
         const juce::Rectangle<float> eqBox (300, 141, 196, 92);
         screenBox (g, eqBox);
         bob::Biquad a, b;
-        a.peak (value ("f1"), value ("q1"), value ("g1"), 48000);
-        b.peak (value ("f2"), value ("q2"), value ("g2"), 48000);
+        a.set (juce::roundToInt (value ("shape1")), false, value ("f1"), value ("q1"), value ("g1"), 48000);
+        b.set (juce::roundToInt (value ("shape2")), true,  value ("f2"), value ("q2"), value ("g2"), 48000);
+        for (int i = 0; i < 6; ++i)
+        {
+            auto& s = shapes[(size_t) i];
+            s.lit = juce::roundToInt (value (i < 3 ? "shape1" : "shape2")) == i % 3;
+            s.colour = sectionColour (2);
+            s.repaint();
+        }
         juce::Path curve;
         for (int i = 0; i <= 120; ++i)
         {
             const float f = 20.0f * std::pow (1000.0f, (float) i / 120.0f);
             const float db = a.magnitudeDb (f, 48000) + b.magnitudeDb (f, 48000);
-            const float x = eqBox.getX() + 6 + (float) i / 120.0f * (eqBox.getWidth() - 12);
+            const float x = eqBox.getX() + 34 + (float) i / 120.0f * (eqBox.getWidth() - 68);
             const float y = eqBox.getCentreY() - juce::jlimit (-24.0f, 24.0f, db) / 24.0f * 40.0f;
             if (i == 0) curve.startNewSubPath (x, y); else curve.lineTo (x, y);
         }
@@ -694,6 +829,8 @@ public:
         g.setColour (sectionColour (3)); g.strokePath (shapeLine, juce::PathStrokeType (2.4f));
     }
 
+    void setEnergy (float e) { energy = e; }
+
     // cada efecto con su color; mas oscuro en el tema claro para que se lea
     void colourControls()
     {
@@ -708,10 +845,190 @@ public:
         }
         for (auto* r : readouts)
             r->setColour (juce::Label::textColourId, juce::Colour (look.t.ink));
+        kickPower.getProperties().set ("tint", (juce::int64) sectionColour (4).getARGB());
         repaint();
     }
 
 private:
+    // cohete: avanza y alarga la llama cuanto mas efecto hay
+    void rocket (juce::Graphics& g, float x0, float x1, float y, float amount, juce::Colour colour)
+    {
+        const juce::Colour ink (look.t.ink);
+        const float t = (float) juce::Time::getMillisecondCounter() * 0.012f;
+        const float x = x0 + (x1 - x0) * amount;
+        y += std::sin (t * 0.5f) * 2.5f * (amount + energy * 0.5f);
+        if (amount > 0.01f)
+        {
+            const float flame = 6.0f + 26.0f * amount + 4.0f * std::sin (t * 2.3f);
+            g.setColour (juce::Colour (0xffff8a3c));
+            sketch (g, { { x, y - 5 }, { x - flame, y }, { x, y + 5 } }, 2.2f);
+            g.setColour (juce::Colour (0xffffd166));
+            sketch (g, { { x, y - 2 }, { x - flame * 0.55f, y }, { x, y + 2 } }, 2.0f);
+        }
+        g.setColour (colour);
+        sketch (g, { { x, y - 8 }, { x + 22, y - 8 }, { x + 34, y }, { x + 22, y + 8 }, { x, y + 8 } }, 2.0f, true);
+        sketch (g, { { x + 2, y - 8 }, { x - 4, y - 13 }, { x + 10, y - 8 } }, 1.8f);
+        sketch (g, { { x + 2, y + 8 }, { x - 4, y + 13 }, { x + 10, y + 8 } }, 1.8f);
+        g.setColour (ink);
+        sketchOval (g, x + 17, y, 4, 4, 1.8f);
+    }
+
+    // robotito: levanta los brazos, abre los ojos y salta segun la cantidad
+    void robot (juce::Graphics& g, float x, float y, float amount, juce::Colour colour)
+    {
+        const juce::Colour ink (look.t.ink);
+        const float t = (float) juce::Time::getMillisecondCounter() * 0.011f;
+        y -= std::abs (std::sin (t)) * 4.0f * amount * (0.4f + energy);
+        const float arm = 14.0f * amount, eye = 1.5f + 2.0f * amount;
+        g.setColour (ink);
+        sketch (g, { { x, y - 9 }, { x + 3 * amount, y - 14 } }, 1.6f);
+        sketchBox (g, { x - 10, y - 9, 20, 14 }, 1.8f);
+        sketchBox (g, { x - 7, y + 6, 14, 8 }, 1.6f);
+        sketch (g, { { x - 7, y + 8 }, { x - 14, y + 9 - arm }, { x - 17, y + 8 - arm } }, 2.0f);
+        sketch (g, { { x + 7, y + 8 }, { x + 14, y + 9 - arm }, { x + 17, y + 8 - arm } }, 2.0f);
+        sketch (g, { { x - 4, y + 14 }, { x - 5, y + 18 } }, 2.4f);
+        sketch (g, { { x + 4, y + 14 }, { x + 5, y + 18 } }, 2.4f);
+        g.setColour (colour);
+        g.fillEllipse (x - 5 - eye, y - 3 - eye, eye * 2, eye * 2);
+        g.fillEllipse (x + 5 - eye, y - 3 - eye, eye * 2, eye * 2);
+    }
+
+    static float clock() { return (float) juce::Time::getMillisecondCounter() * 0.004f; }
+
+    void planet (juce::Graphics& g, float x, float y, float r, juce::Colour colour, float amount)
+    {
+        r *= 1.0f + 0.25f * amount * energy;
+        g.setGradientFill (juce::ColourGradient (colour.brighter (0.8f), x - r, y - r, colour.darker (0.8f), x + r, y + r, true));
+        g.fillEllipse (x - r, y - r, 2 * r, 2 * r);
+        juce::Path ring;
+        ring.addEllipse (-r * 1.8f, -r * 0.45f, r * 3.6f, r * 0.9f);
+        g.setColour (juce::Colour (look.t.ink));
+        g.strokePath (ring, juce::PathStrokeType (1.6f), juce::AffineTransform::rotation (-0.35f + 0.1f * std::sin (clock())).translated (x, y));
+    }
+
+    void twinkle (juce::Graphics& g, float x, float y, float r, juce::Colour colour, float amount)
+    {
+        r *= 0.85f + 0.25f * std::sin (clock() * 2.0f + x) + 0.5f * amount;
+        juce::Path p;
+        p.addStar ({ x, y }, 4, r * 0.3f, r * 1.3f);
+        g.setColour (colour);
+        g.fillPath (p);
+        g.setColour (juce::Colours::white);
+        g.fillEllipse (x - 1.2f, y - 1.2f, 2.4f, 2.4f);
+    }
+
+    void ufo (juce::Graphics& g, float x, float y, float amount, juce::Colour colour)
+    {
+        x += std::sin (clock()) * (2.0f + 9.0f * amount);
+        y += std::cos (clock() * 1.7f) * 2.0f;
+        g.setColour (colour.withAlpha (0.12f + 0.3f * amount));      // rayo de luz
+        juce::Path beam;
+        beam.addTriangle (x, y, x - 13, y + 18, x + 13, y + 18);
+        g.fillPath (beam);
+        g.setColour (juce::Colour (0xffbfe9ff));
+        g.fillEllipse (x - 9, y - 11, 18, 15);
+        g.setColour (colour);
+        g.fillEllipse (x - 21, y - 4, 42, 12);
+        g.setColour (juce::Colour (look.t.ink));
+        g.drawEllipse (x - 21, y - 4, 42, 12, 1.6f);
+        for (int i = -1; i <= 1; ++i)
+        {
+            g.setColour (((int) (clock() * 2.0f) + i) % 2 == 0 ? juce::Colours::white : juce::Colour (0xff20202a));
+            g.fillEllipse (x + (float) i * 11.0f - 2, y, 4, 4);
+        }
+    }
+
+    // marciano con antenas: la boca crece con el efecto
+    void alien (juce::Graphics& g, float x, float y, float amount, juce::Colour colour)
+    {
+        y -= std::abs (std::sin (clock() * 2.0f)) * 5.0f * amount * (0.4f + energy);
+        g.setColour (juce::Colour (look.t.ink));
+        sketch (g, { { x - 6, y - 12 }, { x - 11, y - 23 } }, 1.8f);
+        sketch (g, { { x + 6, y - 12 }, { x + 11, y - 23 } }, 1.8f);
+        g.setColour (colour);
+        g.fillEllipse (x - 14, y - 26, 6, 6); g.fillEllipse (x + 8, y - 26, 6, 6);
+        g.fillEllipse (x - 17, y - 15, 34, 30);
+        g.setColour (juce::Colours::white);
+        g.fillEllipse (x - 10, y - 9, 9, 10); g.fillEllipse (x + 1, y - 9, 9, 10);
+        g.setColour (juce::Colour (0xff14141a));
+        g.fillEllipse (x - 7, y - 6, 4, 5); g.fillEllipse (x + 3, y - 6, 4, 5);
+        g.fillEllipse (x - 5, y + 5, 10, 2.5f + 6.0f * amount);
+        g.setColour (colour);
+        sketch (g, { { x - 8, y + 15 }, { x - 11, y + 23 } }, 2.6f);
+        sketch (g, { { x + 8, y + 15 }, { x + 11, y + 23 } }, 2.6f);
+    }
+
+    void comet (juce::Graphics& g, float x, float y, float amount, juce::Colour colour)
+    {
+        for (int i = 0; i < 3; ++i)
+        {
+            g.setColour (colour.withAlpha (0.8f - 0.2f * (float) i));
+            const float d = (float) (i - 1) * 4.0f;
+            sketch (g, { { x - 28.0f - 18.0f * amount, y + d + 6 }, { x - 4, y + d * 0.5f } }, 1.8f);
+        }
+        juce::Path head;
+        head.addStar ({ x, y }, 5, 4.0f, 9.0f, clock() * (0.3f + amount));
+        g.setColour (colour);
+        g.fillPath (head);
+    }
+
+    void moon (juce::Graphics& g, float x, float y, juce::Colour colour)
+    {
+        juce::Path p;
+        p.startNewSubPath (x + 3, y - 11);
+        p.cubicTo (x - 15, y - 10, x - 15, y + 12, x + 5, y + 11);
+        p.cubicTo (x - 4, y + 5, x - 5, y - 5, x + 3, y - 11);
+        g.setColour (colour);
+        g.fillPath (p);
+    }
+
+    void drawCritters (juce::Graphics& g)
+    {
+        const bool kick = value ("kickOn") > 0.5f;
+        rocket (g, 152, 244, 24, value ("hyperOn") * value ("hmix"), sectionColour (0));
+        const float eqAmount = value ("eqOn") * juce::jlimit (0.0f, 1.0f, (std::abs (value ("g1")) + std::abs (value ("g2"))) / 18.0f);
+        robot  (g, 190, 144, eqAmount, sectionColour (2));
+        robot  (g, 232, 144, eqAmount, sectionColour (2));
+        const float dist = value ("distOn") * value ("drive");
+        const float hyper = value ("hyperOn") * value ("hmix");
+        const float dim = value ("dimOn") * value ("dmix");
+        const float boom = kick ? value ("bounce") : 0.0f;
+
+        ufo    (g, 262, 272, dist, sectionColour (3));
+        planet (g, 372, 270, 9, sectionColour (0), dist);
+        comet  (g, 470, 268, dist, sectionColour (4));
+        moon   (g, 548, 271, sectionColour (2));
+        alien  (g, 614, 322, dist, sectionColour (1));
+        comet  (g, 112, 356, dist, sectionColour (0));
+
+        planet (g, 32, 208, 12, sectionColour (4), eqAmount);
+        twinkle (g, 285, 158, 7, sectionColour (0), eqAmount);
+        twinkle (g, 284, 230, 5, sectionColour (3), eqAmount);
+        ufo    (g, 748, 178, eqAmount, sectionColour (1));
+        twinkle (g, 744, 224, 6, sectionColour (4), eqAmount);
+        planet (g, 436, 152, 8, sectionColour (3), eqAmount);
+        twinkle (g, 586, 152, 6, sectionColour (1), eqAmount);
+        moon   (g, 660, 153, sectionColour (0));
+
+        twinkle (g, 148, 62, 6, sectionColour (3), hyper);
+        twinkle (g, 282, 106, 6, sectionColour (1), hyper);
+        planet (g, 406, 62, 8, sectionColour (2), dim);
+        twinkle (g, 318, 106, 5, sectionColour (0), dim);
+        alien  (g, 638, 70, boom, sectionColour (4));
+        twinkle (g, 752, 98, 6, sectionColour (2), boom);
+        const float wide = kick ? value ("width") : 0.0f;      // flechas que se abren con ANCHO
+        g.setColour (sectionColour (4));
+        const float cx = 694, cy = 89, d = 10.0f + 14.0f * wide;
+        if (wide > 0.01f)
+            for (float s : { -1.0f, 1.0f })
+                sketch (g, { { cx + s * (d - 6), cy - 7 }, { cx + s * d, cy }, { cx + s * (d - 6), cy + 7 } }, 2.2f);
+    }
+
+    float energy = 0;
+    std::array<ShapeButton, 6> shapes;
+    juce::ToggleButton kickPower;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> kickAttach;
+
     bool isLight() const { return juce::Colour (look.t.bg).getBrightness() > 0.8f; }
     static int sectionAt (juce::Point<int> p) { return p.y >= 250 ? 3 : p.y >= 126 ? 2 : p.x >= 500 ? 4 : p.x >= 300 ? 1 : 0; }
 
@@ -1051,7 +1368,7 @@ public:
     void tick()
     {
         screen.tick();
-        if (fxPage.isVisible()) fxPage.repaint();
+        if (fxPage.isVisible()) { fxPage.setEnergy (screen.energy()); fxPage.repaint(); }
         int note = proc.lastNote.load();
         if (note >= 0 && ! proc.keys.isNoteOnForChannels (0xffff, note))
             note = -1;
@@ -1137,6 +1454,9 @@ public:
             for (int x = 6; x < 800; x += 28) g.fillRect (x, 0, 12, 440);
             for (int y = 6; y < 440; y += 28) g.fillRect (0, y, 800, 12);
         }
+
+        if (juce::String (look.t.name) == "NEGRO")
+            starfield (g, 800, 440, 230, 1.0f);
 
         juce::Random grain (7);                       // textura de pizarra
         for (int i = 0; i < 2600; ++i)
