@@ -26,12 +26,19 @@ public:
     void getStateInformation (juce::MemoryBlock&) override;
     void setStateInformation (const void*, int) override;
 
+    // presets guardados por el usuario
+    static juce::File userFolder();
+    bool saveUserPreset (const juce::String& name);
+    bool loadUserPreset (const juce::String& name);
+    void loadFactory (int index) { program = -1; setCurrentProgram (index); }
+    juce::String userName;                      // vacio si es un preset de fabrica
+
     juce::AudioProcessorValueTreeState apvts;
     juce::MidiKeyboardState keys;
     std::atomic<float> level { 0 };
-    std::atomic<int> program { 0 }, lastNote { -1 }, theme { 0 }, half { 0 };
+    std::atomic<int> program { 0 }, lastNote { -1 }, theme { 0 }, zoom { 100 };
 
 private:
     bob::Engine engine;
-    std::array<std::atomic<float>*, 16> raw {};
+    std::array<std::atomic<float>*, 17> raw {};
 };

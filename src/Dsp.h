@@ -11,7 +11,7 @@ constexpr float pi = 3.14159265358979f;
 struct Params
 {
     float punch, grosor, wave, lp, hp, chorus;                       // controles visibles
-    float unison, detune, sub, cutoff, reso, envAmt, decay, sustain, release, glide; // del preset
+    float unison, detune, sub, cutoff, reso, envAmt, decay, sustain, release, glide, attack;  // del preset
 };
 
 inline float polyBlep (float t, float dt)
@@ -104,6 +104,7 @@ public:
         held = 0; gate = false; amp = fenv = penv = click = 0; stage = 0;
         freq = target = 55.0f;
         for (int i = 0; i < maxUnison; ++i) phase[(size_t) i] = 0.17f * (float) i;
+        for (int i = 0; i < 4; ++i) widePhase[(size_t) i] = 0.23f + 0.19f * (float) i;
         subPhase = 0; ladder = {}; lpF = {}; hpF = {}; lows = {}; bbdL = {}; bbdR = {}; wetHpL = {}; wetHpR = {};
         std::fill (delayL.begin(), delayL.end(), 0.0f);
         std::fill (delayR.begin(), delayR.end(), 0.0f);
@@ -139,7 +140,13 @@ public:
         glideTime = p.glide;
         const int voices = std::clamp ((int) std::lround (p.unison), 1, maxUnison);
         const float glide = p.glide < 0.005f ? 1.0f : 1.0f - std::exp (-1.0f / (p.glide * sr));
-        const float aUp   = 1.0f - std::exp (-1.0f / (0.0015f * sr));
+        const float aUp   = 1.0f - std::exp (-1.0f / (std::max (0.0015f, p.attack * 0.35f) * sr));
+        // de la sierra hacia la derecha se suman 4 voces desafinadas (tipo unison)
+        const float wide  = std::clamp ((p.wave - 0.3f) / 0.7f, 0.0f, 1.0f);
+        const float cents[4] = { -24.0f, -11.0f, 13.0f, 26.0f };
+        float wideRatio[4];
+        for (int v = 0; v < 4; ++v) wideRatio[v] = std::pow (2.0f, cents[v] * (0.4f + 0.6f * wide) / 1200.0f);
+        const float wideNorm = 1.0f / std::sqrt (1.0f + 2.0f * wide * wide);
         const float aDec  = 1.0f - std::exp (-1.0f / (std::max (0.02f, p.decay) * sr));
         const float aRel  = 1.0f - std::exp (-1.0f / (std::max (0.01f, p.release) * sr));
         const float pDec  = std::exp (-1.0f / (0.022f * sr));
@@ -174,11 +181,18 @@ public:
                 osc += morph (p.wave, ph, dt);
                 ph += dt; if (ph >= 1.0f) ph -= 1.0f;
             }
+            for (int v = 0; v < 4; ++v)
+            {
+                const float dt = std::min (0.45f, f * wideRatio[v] / sr);
+                auto& ph = widePhase[(size_t) v];
+                osc += morph (p.wave, ph, dt) * wide * (float) std::sqrt ((float) voices) * 0.75f;
+                ph += dt; if (ph >= 1.0f) ph -= 1.0f;
+            }
             subPhase += f * 0.5f / sr; if (subPhase >= 1.0f) subPhase -= 1.0f;
             const float sub = std::sin (2.0f * pi * subPhase) * p.sub;
 
             const float cut = p.cutoff * std::pow (2.0f, (p.envAmt + 1.5f * p.punch) * fenv);
-            float x = ladder.process (osc * norm, coeff (cut), 2.0f - 1.8f * p.reso, false);
+            float x = ladder.process (osc * norm * wideNorm, coeff (cut), 2.0f - 1.8f * p.reso, false);
             x += sub + click * p.punch * 0.5f * std::sin (2.0f * pi * phase[0] * 6.0f);
             x *= amp * vel * (1.0f + 0.9f * p.punch * penv);
             penv *= pDec; click *= cDec; fenv *= fDec;
@@ -186,7 +200,7 @@ public:
             // Grosor: realce de graves + saturacion suave tipo cinta
             x += lows.low (x, gShelf) * p.grosor * 0.8f;
             const float sat = (std::tanh (drive * x + 0.12f) - std::tanh (0.12f)) / std::tanh (drive);
-            x += (sat - x) * (0.15f + 0.45f * p.grosor);
+            x += (sat - x) * (0.6f * p.grosor);
 
             x = hpF.process (x, gHp, true);
             x = lpF.process (x, gLp, false);
@@ -235,6 +249,7 @@ private:
     size_t write = 0;
     std::array<int, 16> stack {};
     std::array<float, maxUnison> phase {};
+    std::array<float, 4> widePhase {};
     Svf ladder;
     Filter18 lpF, hpF;
     OnePole lows, bbdL, bbdR, wetHpL, wetHpR;

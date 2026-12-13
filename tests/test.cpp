@@ -33,7 +33,15 @@ int main()
         std::printf ("%-24s pico %.2f  rms %.1f dB  cola %.5f\n", bob::presets[i].name, peak, db, tail);
         if (peak < 0.1f || peak > 1.0f || tail > 0.001f) ++bad;
     }
-    p.setCurrentProgram (13);
+    // guardar y volver a cargar un preset propio
+    auto* punch = p.apvts.getParameter ("punch");
+    punch->setValueNotifyingHost (0.7f);
+    if (! p.saveUserPreset ("Prueba temporal")) ++bad;
+    p.loadFactory (2);
+    if (punch->getValue() > 0.01f || p.userName.isNotEmpty()) ++bad;
+    if (! p.loadUserPreset ("Prueba temporal") || std::abs (punch->getValue() - 0.7f) > 0.01f) ++bad;
+    BobBass::userFolder().getChildFile ("Prueba temporal.xml").deleteFile();
+    p.loadFactory (13);
     p.prepareToPlay (48000, 512);
     std::unique_ptr<juce::AudioProcessorEditor> e (p.createEditor());
     juce::AudioBuffer<float> b (2, 512);
@@ -49,6 +57,12 @@ int main()
         juce::File f ("/tmp/bob_theme" + juce::String (t) + ".png"); f.deleteFile();
         juce::FileOutputStream out (f);
         juce::PNGImageFormat().writeImageToStream (img, out);
+    }
+    for (int z = 50; z <= 100; z += 10)        // cada tamano de ventana
+    {
+        p.zoom = z;
+        e.reset (p.createEditor());
+        if (e->getWidth() != 8 * z || e->getHeight() != 5 * z) ++bad;
     }
     std::printf ("presets=%d fallos=%d\n", bob::numPresets, bad);
     return bad == 0 ? 0 : 1;
