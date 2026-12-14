@@ -1608,6 +1608,18 @@ public:
                                                    : i == 10 ? Readout::decibel : Readout::percent, i < 4);
             addAndMakeVisible (r);
         }
+        // PORTA: perilla del tiempo de glide (0 = sin glide)
+        portaKnob.setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag);
+        portaKnob.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
+        portaKnob.setRotaryParameters (juce::MathConstants<float>::pi * 1.25f, juce::MathConstants<float>::pi * 2.75f, true);
+        portaKnob.setName ("glide");
+        portaKnob.setDoubleClickReturnValue (true, 0.0);
+        portaKnob.onValueChange = [this] { portaReadout.refresh(); };
+        portaAttach = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (p.apvts, "glide", portaKnob);
+        portaReadout.connect (portaKnob, Readout::percent);
+        for (auto* c : std::initializer_list<juce::Component*> { &portaKnob, &portaReadout })
+            addAndMakeVisible (c);
+
         saveOk.onClick = [this] { nameBox.onReturnKey(); };
         addChildComponent (saveOk);
         presets.setComponentID ("preset");
@@ -1704,6 +1716,7 @@ public:
         fxPage.colourControls();
         for (auto& r : readouts)
             r.setColour (juce::Label::textColourId, juce::Colour (look.t.ink));
+        portaReadout.setColour (juce::Label::textColourId, juce::Colour (look.t.ink));
         browser.applyColours();
         themeButton.setButtonText (themes[proc.theme].name);
         sizeButton.setButtonText (juce::String (proc.zoom.load()) + "%");
@@ -1753,6 +1766,9 @@ public:
         readouts[10].setBounds (726, 123, 56, 15);    // gain
         for (int i = 0; i < 11; ++i)
             readouts[(size_t) i].setFont (din (i < 4 ? 19.0f : 15.0f));
+        portaKnob.setBounds (744, 176, 40, 40);      // porta (franja derecha, junto a GROSOR)
+        portaReadout.setBounds (740, 233, 48, 15);
+        portaReadout.setFont (din (15.0f));
         keyboard.setBounds (0, 440, 800, 60);
     }
 
@@ -1827,6 +1843,7 @@ public:
         const char* adsr[4] = { "A", "D", "S", "R" };
         for (int i = 0; i < 4; ++i) label (adsr[i], 134 + i * 44, 397, 40, 17);
         label ("CHORUS", 487, 401, 80, 18);
+        label ("PORTA", 738, 216, 52, 17);
         g.setColour (accent);
         sketch (g, { { 104, 154 - 2 }, { 168, 154 - 4 } }, 2.0f);
         sketch (g, { { 628, 154 - 4 }, { 702, 154 - 2 } }, 2.0f);
@@ -1895,7 +1912,7 @@ private:
         star (86, 66, 5); star (568, 76, 6); star (772, 140, 5); star (326, 268, 4);
         g.setColour (ink);
         sketchOval (g, 547, 289, 8, 6, 2.4f); sketch (g, { { 555, 289 }, { 555, 258 }, { 568, 268 } }, 2.4f);
-        star (36, 134, 4); star (764, 230, 7); star (214, 290, 4);
+        star (36, 134, 4); star (764, 285, 7); star (214, 290, 4);
 
         // cuerda de bajo vibrando
         juce::Path string;
@@ -2084,6 +2101,9 @@ private:
     juce::TextEditor nameBox;
     juce::TextButton saveOk { "GUARDAR" };
     std::array<Readout, 11> readouts;
+    TuneSlider portaKnob;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> portaAttach;
+    Readout portaReadout;
     juce::StringArray userNames;
     Keys keyboard;
 };
