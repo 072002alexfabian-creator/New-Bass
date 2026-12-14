@@ -80,6 +80,8 @@ inline float distort (float x, int type, float drive)
 class Fx
 {
 public:
+    void reset() { prepare (sr); }      // mismo tamano: no pide memoria
+
     void prepare (double rate)
     {
         sr = (float) rate;

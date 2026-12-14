@@ -3,13 +3,15 @@
 #include <atomic>
 #include "Presets.h"
 #include "Fx.h"
+#include "ClassicFx.h"
 #include "Genre.h"
 
 class BobBass : public juce::AudioProcessor
 {
 public:
     BobBass();
-    void prepareToPlay (double rate, int) override { engine.prepare (rate); fx.prepare (rate); master.prepare (rate); }
+    void prepareToPlay (double rate, int) override { engine.prepare (rate); fx.prepare (rate); master.prepare (rate);
+                                             classicEngine.prepare (rate); classicFx.prepare (rate); }
     void releaseResources() override {}
     bool isBusesLayoutSupported (const BusesLayout& l) const override
     { return l.getMainOutputChannelSet() == juce::AudioChannelSet::stereo(); }
@@ -54,6 +56,12 @@ private:
     std::vector<std::pair<juce::String, float>> presetValues (int index) const;
     void setValue (const char* id, float value);
     void applyState (const juce::ValueTree& state);
+    // los presets creados antes del sonido nuevo suenan con el motor de entonces
+    static bool isClassic (const juce::ValueTree& state, const juce::String& id);
+    bobc::Engine classicEngine;
+    bobc::Fx classicFx;
+    std::atomic<float>* classicMode = nullptr;
+    bool wasClassic = true;
     bob::Master master;
     std::vector<float> subBuffer;
     bob::Engine engine;

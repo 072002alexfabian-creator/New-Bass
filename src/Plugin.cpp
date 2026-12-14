@@ -54,6 +54,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout layout()
         l.add (std::make_unique<juce::AudioParameterFloat> (juce::ParameterID { specs[i].id, 1 },
                                                             specs[i].name, r, presetValue (0, i), shortText()));
     }
+    l.add (std::make_unique<juce::AudioParameterBool> (juce::ParameterID { "classic", 1 }, "Motor clasico", true));
     l.add (std::make_unique<juce::AudioParameterFloat> (juce::ParameterID { "gain", 1 }, "Gain",
                                                         juce::NormalisableRange<float> (-24.0f, 6.0f), 0.0f, shortText()));
     for (const auto& f : fxSpecs)
@@ -81,6 +82,7 @@ BobBass::BobBass()
 {
     for (int i = 0; i < 22; ++i) raw[(size_t) i] = apvts.getRawParameterValue (specs[i].id);
     gainDb = apvts.getRawParameterValue ("gain");
+    classicMode = apvts.getRawParameterValue ("classic");
     for (int i = 0; i < bob::numFx; ++i) fxRaw[(size_t) i] = apvts.getRawParameterValue (fxSpecs[i].id);
     applyPreset (0);
     userName = factoryId (0);
@@ -97,7 +99,8 @@ std::vector<std::pair<juce::String, float>> BobBass::presetValues (int index) co
 {
     std::vector<std::pair<juce::String, float>> v;
     for (int i = 0; i < 22; ++i) v.push_back ({ specs[i].id, presetValue (index, i) });
-    v.push_back ({ "gain", 2.0f });
+    v.push_back ({ "gain", 0.0f });
+    v.push_back ({ "classic", 1.0f });
     for (const auto& spec : fxSpecs)
     {
         auto* p = apvts.getParameter (spec.id);
@@ -221,10 +224,26 @@ void BobBass::setInList (const juce::String& file, const juce::String& name, boo
 }
 
 // preset o proyecto guardado; las versiones viejas usaban octavas
+bool BobBass::isClassic (const juce::ValueTree& state, const juce::String& id)
+{
+    bool newSound = false;
+    for (const auto& child : state)
+    {
+        const auto param = child.getProperty ("id").toString();
+        if (param == "classic") return (float) child.getProperty ("value", 1.0f) > 0.5f;
+        newSound = newSound || param == "wobble";
+    }
+    const auto name = id.fromLastOccurrenceOf ("/", false, false);
+    for (const auto& preset : bob::presets)
+        if (name == preset.name) return true;            // los 35 originales
+    return ! newSound;                                   // guardado con una version anterior
+}
+
 void BobBass::applyState (const juce::ValueTree& state)
 {
     for (const auto& child : state)
     {
+        if (! child.hasProperty ("value")) continue;     // sin valor = el de siempre
         auto id = child.getProperty ("id").toString();
         float value = (float) child.getProperty ("value");
         if (id == "cents") { id = "oct"; value = std::round (value / 1200.0f); }
@@ -278,6 +297,12 @@ bool BobBass::loadUserPreset (const juce::String& name)
     setValue ("wobble", 0.0f);
     setValue ("moog", 0.0f);
     applyState (state);
+    const bool classic = isClassic (state, name);
+    setValue ("classic", classic ? 1.0f : 0.0f);
+    // los originales escritos por la version anterior llevaban +2 dB
+    if (classic && ! state.getChildWithProperty ("id", "classic").isValid()
+        && state.getChildWithProperty ("id", "wobble").isValid())
+        setValue ("gain", 0.0f);
     userName = name;
     return true;
 }
@@ -303,21 +328,44 @@ void BobBass::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer& 
     p.clickType = e.clickType;
     if ((int) subBuffer.size() < n) subBuffer.resize ((size_t) n);
 
+    const bool classic = classicMode->load() > 0.5f;
+    bobc::Params cp;
+    bobc::FxParams ce;
+    static_assert (sizeof (bobc::Params) <= sizeof (bob::Params) && sizeof (bobc::FxParams) <= sizeof (bob::FxParams));
+    std::memcpy (&cp, &p, sizeof (float) * 20);          // mismos controles, en el mismo orden
+    cp.clickType = p.clickType;
+    std::memcpy (&ce, &e, sizeof (ce));
+    if (classic != wasClassic)
+    {
+        if (classic) { classicEngine.reset(); classicFx.reset(); }
+        else         { engine.reset(); fx.reset(); }
+        wasClassic = classic;
+    }
+    auto draw = [&] (int from, int count)
+    {
+        if (classic) classicEngine.render (l + from, r + from, count, cp);
+        else         engine.render (l + from, r + from, subBuffer.data() + from, count, p);
+    };
+
     int pos = 0;
     for (const auto meta : midi)
     {
         const int at = juce::jlimit (pos, n, meta.samplePosition);
-        engine.render (l + pos, r + pos, subBuffer.data() + pos, at - pos, p);
+        draw (pos, at - pos);
         pos = at;
         const auto m = meta.getMessage();
-        if (m.isNoteOn())       { engine.noteOn (m.getNoteNumber(), m.getFloatVelocity()); lastNote = m.getNoteNumber(); }
-        else if (m.isNoteOff()) engine.noteOff (m.getNoteNumber());
-        else if (m.isAllNotesOff() || m.isAllSoundOff()) engine.allOff();
+        if (m.isNoteOn())       { engine.noteOn (m.getNoteNumber(), m.getFloatVelocity()); classicEngine.noteOn (m.getNoteNumber(), m.getFloatVelocity()); lastNote = m.getNoteNumber(); }
+        else if (m.isNoteOff()) { engine.noteOff (m.getNoteNumber()); classicEngine.noteOff (m.getNoteNumber()); }
+        else if (m.isAllNotesOff() || m.isAllSoundOff()) { engine.allOff(); classicEngine.allOff(); }
     }
-    engine.render (l + pos, r + pos, subBuffer.data() + pos, n - pos, p);
+    draw (pos, n - pos);
 
-    fx.process (l, r, n, e);
-    master.process (l, r, subBuffer.data(), n, p.hp, p.lp);
+    if (classic) classicFx.process (l, r, n, ce);
+    else
+    {
+        fx.process (l, r, n, e);
+        master.process (l, r, subBuffer.data(), n, p.hp, p.lp);
+    }
     const float gain = juce::Decibels::decibelsToGain (gainDb->load());
     buffer.applyGainRamp (0, n, lastGain, gain);      // sin chasquidos al moverla
     lastGain = gain;
@@ -351,8 +399,10 @@ void BobBass::setStateInformation (const void* data, int size)
         userName = state.getProperty ("user", "").toString();
         if (userName.isEmpty())               userName = factoryId (program.load());
         else if (! userName.containsChar ('/')) userName = "Mis presets/" + userName;
+        const bool classic = isClassic (state, userName);
         apvts.replaceState (state);
         applyState (state);
+        setValue ("classic", classic ? 1.0f : 0.0f);
     }
 }
 
