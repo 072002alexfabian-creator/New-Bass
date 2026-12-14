@@ -1475,6 +1475,14 @@ private:
         if (onPlayFocus) onPlayFocus();           // listo para tocar
     }
 
+    // doble clic en un preset: ya se cargo con el primer clic, ahora cierra el buscador
+    void listBoxItemDoubleClicked (int row, const juce::MouseEvent& e) override
+    {
+        if (! juce::isPositiveAndBelow (row, rows.size()) || e.mods.isPopupMenu()) return;
+        if (e.x > list.getVisibleRowWidth() - 60) return;      // el robot es el favorito: no cierra
+        if (onClose) onClose();
+    }
+
     bool keyPressed (const juce::KeyPress& key, juce::Component*) override     // flechas arriba y abajo
     {
         const int d = key.isKeyCode (juce::KeyPress::upKey) ? -1 : key.isKeyCode (juce::KeyPress::downKey) ? 1 : 0;
