@@ -412,7 +412,7 @@ namespace
 struct Theme { const char* name; juce::uint32 bg, panel, ink, accent, accent2; };
 const Theme themes[] = {
     { "PLOMO",  0xff666b73, 0xff4b5058, 0xfff6f4ee, 0xffffd166, 0xffff8f6b },
-    { "NEGRO",  0xff222224, 0xff161618, 0xffeeebe3, 0xfff08aa0, 0xff9fa8ff },
+    { "NEGRO",  0xff222224, 0xff161618, 0xffeeebe3, 0xff3f9bff, 0xff3ddc5a },
     { "CUADROS", 0xfffaf4d0, 0xfffffbe6, 0xff2b1d12, 0xffc85a00, 0xff2f6fb0 },
     { "MARINO",  0xff0d203a, 0xff081528, 0xfffaf4d0, 0xfff6cf80, 0xffff8a70 } };
 constexpr int numThemes = (int) (sizeof (themes) / sizeof (themes[0]));
@@ -604,8 +604,9 @@ void outlined (juce::Graphics& g, const juce::String& text, juce::Rectangle<floa
 
 // un color por genero: CITY POP azul, J-POP amarillo, POP verde, EDM celeste, HOUSE naranja,
 // RNB rosado, DUBSTEP morado, DNB rojo, NEUROFUNK plata, JUNGLE marron, MIO lima
-const juce::uint32 genreColours[] = { 0xff2f7bff, 0xffffd000, 0xff22d64a, 0xff00d5ff, 0xffff7a00, 0xffff4fa8,
-                                      0xff9b45ff, 0xffff2626, 0xffd5dbe8, 0xffb5712c, 0xffb6f000 };
+// solo rojo, azul, amarillo y verde (el naranja queda para favoritos)
+const juce::uint32 genreColours[] = { 0xff2f8cff, 0xffffd21f, 0xff22d64a, 0xff2f8cff, 0xffff3038, 0xffffd21f,
+                                      0xff22d64a, 0xffff3038, 0xff2f8cff, 0xff22d64a, 0xffffd21f };
 // Un robotito distinto por genero: blanco con delineado negro; naranja = favorito
 void genreBot (juce::Graphics& g, float cx, float cy, int kind, bool favourite)
 {
@@ -634,21 +635,119 @@ void genreBot (juce::Graphics& g, float cx, float cy, int kind, bool favourite)
     if (kind == 3 || kind == 2 || kind == 10) { stick (cx, cy - 9, cx, cy - 15); oval (cx - 3.5f, cy - 19, 7, 7); }
     if (kind == 6 || kind == 9) for (float s : { -1.0f, 0.0f, 1.0f }) stick (cx + s * 7, cy - 9, cx + s * 10, cy - 17);  // pelos
     box (cx - 8, cy + 11, 16, 7, 2);                                     // cuello
-    box (cx - 14, cy - 11, 28, 23, kind == 6 || kind == 8 ? 2.0f : kind == 4 || kind == 5 ? 11.0f : 7.0f);
+    box (cx - 15, cy - 12, 30, 24, 1.5f);
+    auto square = [&] (float x, float y, float w, float h, juce::Colour c) { g.setColour (c); g.fillRect (x, y, w, h); };
     if (kind == 0)                                                       // lentes de sol
     {
         g.setColour (line); g.fillRoundedRectangle (cx - 12, cy - 5, 11, 7, 3); g.fillRoundedRectangle (cx + 1, cy - 5, 11, 7, 3);
         g.drawLine (cx - 2, cy - 3, cx + 2, cy - 3, 2.0f);
     }
-    else if (kind == 8 || kind == 9) { dot (cx - 7, cy - 7, 14, 12, line); dot (cx - 3, cy - 4, 6, 6, body); }   // un ojo
-    else { dot (cx - 9, cy - 6, 7, 8, line); dot (cx + 2, cy - 6, 7, 8, line); dot (cx - 7, cy - 4, 3, 3, body); dot (cx + 4, cy - 4, 3, 3, body); }
-    g.setColour (line); g.fillRoundedRectangle (cx - 5, cy + 5, 10, kind == 3 || kind == 6 ? 5.0f : 2.5f, 1.2f);
+    else if (kind == 8 || kind == 9) { square (cx - 8, cy - 7, 16, 11, line); square (cx - 3, cy - 4, 6, 5, body); }   // un ojo
+    else { square (cx - 10, cy - 6, 8, 8, line); square (cx + 2, cy - 6, 8, 8, line); square (cx - 8, cy - 4, 3, 3, body); square (cx + 4, cy - 4, 3, 3, body); }
+    g.setColour (line); g.fillRect (cx - 6, cy + 5, 12.0f, kind == 3 || kind == 6 ? 5.0f : 2.8f);
     if (kind == 4 || kind == 5 || kind == 2)                             // audifonos
     {
         juce::Path band; band.addCentredArc (cx, cy - 1, 16, 14, 0, -1.4f, 1.4f, true);
         g.setColour (line); g.strokePath (band, juce::PathStrokeType (2.6f));
         box (cx - 19, cy - 6, 7, 12, 3); box (cx + 12, cy - 6, 7, 12, 3);
     }
+}
+
+inline float now() { return (float) (juce::Time::getMillisecondCounter() % 1000000) * 0.001f; }
+
+// 0 estrella, 1 planeta, 2 cohete, 3 platillo, 4 cometa, 5 nota musical
+void toy (juce::Graphics& g, int kind, float x, float y, float r, juce::Colour colour, float e, juce::Colour line)
+{
+    const float t = now() * 3.0f + x * 0.05f;
+    y += std::sin (t) * (2.0f + 4.0f * e);
+    r *= 1.0f + 0.25f * e;
+    if (kind == 0)
+    {
+        juce::Path p;
+        p.addStar ({ x, y }, 5, r * 0.45f, r * (1.0f + 0.15f * std::sin (t * 2)), std::sin (t * 0.5f) * 0.4f);
+        g.setColour (colour); g.fillPath (p);
+        g.setColour (line);   g.strokePath (p, juce::PathStrokeType (1.3f));
+    }
+    else if (kind == 1)
+    {
+        g.setColour (colour); g.fillEllipse (x - r, y - r, 2 * r, 2 * r);
+        g.setColour (line);   g.drawEllipse (x - r, y - r, 2 * r, 2 * r, 1.4f);
+        juce::Path ring; ring.addEllipse (-r * 1.7f, -r * 0.4f, r * 3.4f, r * 0.8f);
+        g.strokePath (ring, juce::PathStrokeType (1.4f), juce::AffineTransform::rotation (-0.35f).translated (x, y));
+    }
+    else if (kind == 2)
+    {
+        juce::Graphics::ScopedSaveState save (g);
+        g.addTransform (juce::AffineTransform::rotation (0.5f + 0.15f * std::sin (t), x, y));
+        juce::Path flame; flame.addTriangle (x - r * 0.4f, y + r, x + r * 0.4f, y + r, x, y + r * (1.7f + e + 0.3f * std::sin (t * 7)));
+        g.setColour (juce::Colour (0xffffd21f)); g.fillPath (flame);
+        juce::Path fins; fins.addTriangle (x - r, y + r, x, y - r * 0.2f, x + r, y + r);
+        g.setColour (colour); g.fillPath (fins);
+        juce::Path body; body.addEllipse (x - r * 0.55f, y - r * 1.4f, r * 1.1f, r * 2.5f);
+        g.setColour (juce::Colours::white); g.fillPath (body);
+        g.setColour (line); g.strokePath (body, juce::PathStrokeType (1.4f));
+        g.setColour (colour); g.fillEllipse (x - r * 0.28f, y - r * 0.55f, r * 0.56f, r * 0.56f);
+    }
+    else if (kind == 3)
+    {
+        x += std::sin (t * 0.7f) * 5.0f;
+        g.setColour (juce::Colour (0xffbfe9ff)); g.fillEllipse (x - r * 0.55f, y - r * 0.8f, r * 1.1f, r);
+        g.setColour (colour); g.fillEllipse (x - r * 1.4f, y - r * 0.25f, r * 2.8f, r * 0.85f);
+        g.setColour (line);   g.drawEllipse (x - r * 1.4f, y - r * 0.25f, r * 2.8f, r * 0.85f, 1.3f);
+        g.setColour (juce::Colours::white);
+        for (int i = -1; i <= 1; ++i) g.fillEllipse (x + (float) i * r * 0.7f - 1.5f, y + 0.02f * r, 3, 3);
+    }
+    else if (kind == 4)
+    {
+        g.setColour (colour.withAlpha (0.8f));
+        for (int i = -1; i <= 1; ++i)
+            g.drawLine (x - r * (2.6f + 1.5f * e), y + r * 0.9f + (float) i * 4, x - 2, y + (float) i * 2, 1.8f);
+        g.fillEllipse (x - r * 0.6f, y - r * 0.6f, r * 1.2f, r * 1.2f);
+    }
+    else
+    {
+        g.setColour (colour);
+        g.fillEllipse (x - r, y + r * 0.4f, r * 1.1f, r * 0.8f);
+        g.drawLine (x + r * 0.05f, y + r * 0.8f, x + r * 0.05f, y - r, 2.4f);
+        g.drawLine (x + r * 0.05f, y - r, x + r * 0.9f, y - r * 0.4f, 2.8f);
+    }
+}
+
+const juce::uint32 funColours[] = { 0xffffd21f, 0xff3ddc5a, 0xff3f9bff, 0xffff3b3b, 0xffffffff };
+
+float bubbleWidth (const juce::String& text, float height)
+{
+    float w = 0;
+    for (int i = 0; i < text.length(); ++i)
+    {
+        if (text[i] == ' ') { w += height * 0.28f; continue; }
+        juce::GlyphArrangement glyph;
+        glyph.addLineOfText (din (height), juce::String::charToString (text[i]), 0.0f, 0.0f);
+        juce::Path p; glyph.createPath (p);
+        w += p.getBounds().getWidth() * 1.18f + height * 0.13f;
+    }
+    return w;
+}
+
+// lupa con carita que se balancea
+void magnifier (juce::Graphics& g, float cx, float cy, juce::Colour line)
+{
+    const float t = now() * 3.0f;
+    juce::Graphics::ScopedSaveState save (g);
+    g.addTransform (juce::AffineTransform::rotation (0.22f * std::sin (t), cx, cy)
+                        .translated (0, 1.5f * std::sin (t * 1.7f)));
+    g.setColour (juce::Colour (0xff0b0b0f)); g.drawLine (cx + 8, cy + 8, cx + 19, cy + 19, 10.0f);
+    g.setColour (juce::Colour (0xffff3b3b)); g.drawLine (cx + 9, cy + 9, cx + 18, cy + 18, 6.0f);
+    g.setColour (juce::Colour (0xffbfe9ff)); g.fillEllipse (cx - 15, cy - 15, 28, 28);
+    g.setColour (juce::Colour (0xff0b0b0f)); g.drawEllipse (cx - 15, cy - 15, 28, 28, 6.0f);
+    g.setColour (juce::Colour (0xffffd21f)); g.drawEllipse (cx - 15, cy - 15, 28, 28, 3.0f);
+    g.setColour (juce::Colour (0xff0b0b0f));
+    const float blink = std::fmod (now(), 2.6f) < 0.15f ? 1.5f : 6.0f;
+    g.fillEllipse (cx - 8, cy - 6, 4, blink); g.fillEllipse (cx + 2, cy - 6, 4, blink);
+    juce::Path smile; smile.addCentredArc (cx - 1, cy + 1, 6, 5, 0, 1.9f, 4.4f, true);
+    g.strokePath (smile, juce::PathStrokeType (1.8f));
+    g.setColour (juce::Colours::white); g.fillEllipse (cx - 11, cy - 11, 5, 4);
+    juce::ignoreUnused (line);
 }
 
 class Look : public juce::LookAndFeel_V4
@@ -677,11 +776,17 @@ public:
 
     void drawButtonText (juce::Graphics& g, juce::TextButton& b, bool, bool) override
     {
-        if (b.getComponentID() == "fx")          // mismo estilo que los demas, solo mas grande
+        if (b.getComponentID() == "fx")
         {
+            const float lift = b.getButtonText() != "FX" ? 1.5f : -2.0f;
             g.setColour (juce::Colour (t.ink));
-            g.setFont (din (32.0f));
-            thick (g, b.getButtonText(), b.getLocalBounds(), juce::Justification::centred);
+            if (b.getButtonText() != "FX")          // abierto: un punto cuadrado
+                g.fillRect (juce::Rectangle<float> (15, 15).withCentre (b.getLocalBounds().toFloat().getCentre().translated (-1, lift)));
+            else
+            {
+                g.setFont (din (32.0f));
+                thick (g, b.getButtonText(), b.getLocalBounds().toFloat().withTrimmedRight (2).translated (0, lift), juce::Justification::centred);
+            }
             return;
         }
         if (b.getComponentID() == "preset")
@@ -724,6 +829,24 @@ public:
 
     void drawButtonBackground (juce::Graphics& g, juce::Button& b, const juce::Colour&, bool over, bool down) override
     {
+        if (b.getComponentID() == "fx")
+        {
+            const float depth = down || b.getButtonText() != "FX" ? 1.5f : 5.0f;      // abierto = hundido
+            const auto base = b.getLocalBounds().toFloat().reduced (2).withTrimmedBottom (5).withTrimmedRight (2);
+            const juce::Colour face = juce::Colour (t.panel).brighter (over ? 0.25f : 0.1f);
+            g.setColour (juce::Colours::black.withAlpha (0.4f));
+            g.fillRoundedRectangle (base.translated (3, 6), 5);
+            g.setColour (juce::Colour (t.accent).darker (0.6f));
+            g.fillRoundedRectangle (base.translated (1.5f, 5), 5);
+            const auto top = base.translated (0, 5 - depth);
+            g.setGradientFill (juce::ColourGradient (face.brighter (0.35f), 0, top.getY(), face, 0, top.getBottom(), false));
+            g.fillRoundedRectangle (top, 5);
+            g.setColour (juce::Colour (t.ink));
+            g.drawRoundedRectangle (top, 5, 2.0f);
+            g.setColour (juce::Colours::white.withAlpha (0.45f));
+            g.fillRoundedRectangle (top.getX() + 5, top.getY() + 3, top.getWidth() * 0.45f, 3, 1.5f);
+            return;
+        }
         const auto r = b.getLocalBounds().toFloat().reduced (2);
         g.setColour (juce::Colour (t.panel).brighter (down ? 0.2f : over ? 0.1f : 0.0f));
         g.fillRect (r);
@@ -1398,6 +1521,7 @@ bool importPreset (const juce::File& file)
     auto xml = juce::parseXML (file);
     if (! file.hasFileExtension ("xml") || xml == nullptr || ! xml->hasTagName ("BOB")) return false;
     const auto mine = BobBass::presetRoot().getChildFile ("Mis presets");
+    if (file.isAChildOf (BobBass::presetRoot())) return true;     // ya esta en la carpeta: no duplicar
     if (mine.createDirectory().failed()) return false;
     const auto target = mine.getNonexistentChildFile (file.getFileNameWithoutExtension(), ".xml");
     if (! file.copyFileTo (target)) return false;
@@ -1410,11 +1534,12 @@ class Browser : public juce::Component, private juce::ListBoxModel, private juce
 public:
     std::function<void()> onSaveCurrent, onClose, onChange, onPlayFocus;
     std::function<void (int)> onStep;
+    std::function<float()> level;
 
     Browser (BobBass& p, Look& l) : proc (p), look (l)
     {
         setOpaque (true);
-        search.setTextToShowWhenEmpty ("Buscar preset...  (ej: pluck, reese, deep)", juce::Colours::grey);
+        search.setTextToShowWhenEmpty ("Search", juce::Colours::grey);
         search.onTextChange = [this] { filter(); };
         search.onEscapeKey = [this] { if (onClose) onClose(); };
         list.setModel (this);
@@ -1484,7 +1609,7 @@ public:
 
     void resized() override
     {
-        search.setBounds (12, 10, 700, 36);
+        search.setBounds (60, 10, 652, 36);
         close.setBounds (720, 12, 44, 32);
         list.setBounds (12, 56, 752, 262);
         add.setBounds (12, 328, 196, 36);
@@ -1498,6 +1623,22 @@ public:
         g.fillAll (juce::Colour (look.t.bg).darker (0.2f));
         g.setColour (ink);
         sketchBox (g, { 8, 52, 760, 270 }, 1.8f);
+        magnifier (g, 30, 26, ink);
+        const float e = level ? level() : 0.0f;
+        {   // fondo divertido en el hueco de la lista
+            juce::Graphics::ScopedSaveState clip (g);
+            g.reduceClipRegion (12, 56, 752, 262);
+            if (juce::String (look.t.name) != "CUADROS") starfield (g, 776, 320, 120, now() * 3.0f);
+            const float spots[][4] = { {318,92,9,0}, {402,120,13,1}, {476,84,12,2}, {352,178,13,3}, {448,200,8,4}, {496,156,8,5},
+                                       {310,250,12,1}, {394,268,14,2}, {474,262,10,0}, {330,134,6,0}, {420,70,7,5}, {430,150,6,0},
+                                       {462,300,12,3}, {300,300,7,4} };
+            int i = 0;
+            for (const auto& p : spots)
+            {
+                toy (g, (int) p[3], p[0], p[1], p[2], juce::Colour (funColours[i % 5]), e, juce::Colour (0xff0b0b0f));
+                ++i;
+            }
+        }
         g.setFont (din (17.0f));
         thick (g, message.isNotEmpty() ? message
                                        : juce::String (rows.size()) + " presets",
@@ -1561,7 +1702,14 @@ private:
         const int genre = bob::genreIndex (genreOf (id));
         outlined (g, nameOf (id), { 16, 0, (float) w - 260, (float) h }, 26.0f, juce::Justification::centredLeft);
         bubbleText (g, genreOf (id), (float) w - 212, (float) h * 0.5f, 23.0f, juce::Colour (genreColours[genre]));
-        genreBot (g, (float) w - 36, (float) h * 0.5f, genre, favourites.contains (nameOf (id)));
+        {   // el robot baila con el sonido
+            juce::Graphics::ScopedSaveState save (g);
+            const float e = (level ? level() : 0.0f) * (current ? 1.0f : 0.55f);
+            const float x = (float) w - 36, y = (float) h * 0.5f, beat = now() * 14.0f + (float) row;
+            g.addTransform (juce::AffineTransform::rotation (0.25f * e * std::sin (beat), x, y)
+                                .translated (0, -5.0f * e * std::abs (std::sin (beat))));
+            genreBot (g, x, y, genre, favourites.contains (nameOf (id)));
+        }
     }
 
     void listBoxItemClicked (int row, const juce::MouseEvent& e) override
@@ -1656,7 +1804,7 @@ public:
 private:
     void chooseFiles()
     {
-        chooser = std::make_unique<juce::FileChooser> ("Agregar presets de New Bass", juce::File(), "*.xml");
+        chooser = std::make_unique<juce::FileChooser> ("Agregar presets de New Bass", BobBass::presetRoot(), "*.xml");
         chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles
                               | juce::FileBrowserComponent::canSelectMultipleItems,
                               [this] (const juce::FileChooser& c) { if (! c.getResults().isEmpty()) import (c.getResults()); });
@@ -1725,6 +1873,7 @@ public:
         browser.onSaveCurrent = [this] { askName(); };
         browser.onStep = [this] (int d) { step (d); };
         browser.onPlayFocus = [this] { grabPlayFocus(); };
+        browser.level = [this] { return screen.energy(); };
         setWantsKeyboardFocus (true);
         keyboard.setKeyPressBaseOctave (3);      // letras A S D F... tocan en la zona de bajo
         for (auto* c : std::initializer_list<juce::Button*> { &prev, &next, &fxButton, &themeButton, &sizeButton, &presets })
@@ -1787,7 +1936,11 @@ public:
     void tick()
     {
         screen.tick();
-        if (browser.isVisible() && ++folderCheck >= 30) { folderCheck = 0; browser.refreshIfChanged(); }
+        if (browser.isVisible())
+        {
+            if (++folderCheck >= 30) { folderCheck = 0; browser.refreshIfChanged(); }
+            browser.repaint();
+        }
         if (fxPage.isVisible()) { fxPage.setEnergy (screen.energy()); fxPage.repaint(); }
         int note = proc.lastNote.load();
         if (note >= 0 && ! proc.keys.isNoteOnForChannels (0xffff, note))
@@ -1800,6 +1953,8 @@ public:
         for (auto r : { juce::Rectangle<int> (214, 135, 56, 130), juce::Rectangle<int> (530, 135, 56, 130),
                         juce::Rectangle<int> (570, 330, 115, 104) })
             repaint (r);
+        for (const auto& p : mainToys)
+            repaint ((int) p[0] - 34, (int) p[1] - 34, 68, 68);
         showSelected();
     }
 
@@ -1888,18 +2043,34 @@ public:
         g.setColour (ink.withAlpha (0.85f));
         sketch (g, { { 14, 54 }, { 786, 54 } });
 
-        drawDoodles (g, ink, accent, accent2);
+        const bool fun = juce::String (look.t.name) == "PLOMO" || juce::String (look.t.name) == "NEGRO";
+        const juce::Colour yellow (funColours[0]), green (funColours[1]), blue (funColours[2]), red (funColours[3]);
+        drawDoodles (g, ink, fun ? green : accent, fun ? blue : accent2,
+                     fun ? yellow : accent2, fun ? red : ink);
         const float e = screen.energy();
+        if (fun)
+        {
+            int i = 0;
+            for (const auto& p : mainToys)
+            {
+                toy (g, (int) p[3], p[0], p[1], p[2], juce::Colour (funColours[i % 5]), e, juce::Colour (0xff0b0b0f));
+                ++i;
+            }
+        }
         const juce::Colour body (look.t.panel);
-        drawAntennaBot (g, 242.0f, 160.0f - 7.0f * e, e, ink, body, accent);
-        drawBoxBot     (g, 558.0f, 160.0f - 7.0f * e, e, ink, body, accent2);
-        drawBassBot    (g, 612.0f, 348.0f - 4.0f * e, e, ink, body, accent);
+        drawAntennaBot (g, 242.0f, 160.0f - 7.0f * e, e, ink, body, fun ? green : accent);
+        drawBoxBot     (g, 558.0f, 160.0f - 7.0f * e, e, ink, body, fun ? blue : accent2);
+        drawBassBot    (g, 612.0f, 348.0f - 4.0f * e, e, ink, body, fun ? red : accent);
 
-        // titulo con sombra de color
-        g.setFont (din (42.0f));
-        g.setColour (accent2); thick (g, "NEW BASS", 27, 13, 180, 40, juce::Justification::centredLeft);
-        g.setColour (ink);     thick (g, "NEW BASS", 24, 10, 180, 40, juce::Justification::centredLeft);
-        g.setColour (accent);  sketch (g, { { 24, 48 }, { 80, 45 }, { 160, 49 } }, 2.0f);
+        {   // titulo con letras burbuja, un color por tema
+            const juce::String name (look.t.name);
+            const juce::Colour colour (name == "PLOMO" ? 0xffffd21f : name == "NEGRO" ? 0xff3ddc5a
+                                       : name == "CUADROS" ? 0xffff3b3b : 0xff29d3ff);
+            juce::Graphics::ScopedSaveState save (g);
+            const float scale = juce::jmin (1.0f, 134.0f / bubbleWidth ("NEW BASS", 40.0f));
+            g.addTransform (juce::AffineTransform::scale (scale, 1.0f, 27.0f, 0.0f));
+            bubbleText (g, "NEW BASS", 27.0f, 31.0f, 40.0f, colour);
+        }
 
         auto label = [&] (const juce::String& text, int x, int y, int w, float size)
         {
@@ -1956,7 +2127,8 @@ public:
     }
 
 private:
-    static void drawDoodles (juce::Graphics& g, juce::Colour ink, juce::Colour accent, juce::Colour accent2)
+    static void drawDoodles (juce::Graphics& g, juce::Colour ink, juce::Colour accent, juce::Colour accent2,
+                             juce::Colour bolt, juce::Colour extra)
     {
         // dos valvulas de vacio (izquierda)
         for (float x : { 96.0f, 140.0f })
@@ -1994,12 +2166,13 @@ private:
             sketch (g, { { x - r, y }, { x + r, y } }, 1.4f);
             sketch (g, { { x, y - r }, { x, y + r } }, 1.4f);
         };
-        g.setColour (accent2);
+        g.setColour (bolt);
         sketch (g, { { 246, 270 }, { 232, 296 }, { 244, 296 }, { 230, 326 }, { 260, 288 }, { 247, 288 }, { 258, 270 } }, 2.0f, true);
         star (86, 66, 5); star (568, 76, 6); star (772, 140, 5); star (326, 268, 4);
-        g.setColour (ink);
+        g.setColour (extra);
         sketchOval (g, 547, 289, 8, 6, 2.4f); sketch (g, { { 555, 289 }, { 555, 258 }, { 568, 268 } }, 2.4f);
         star (36, 134, 4); star (764, 230, 7); star (214, 290, 4);
+        g.setColour (ink);
 
         // cuerda de bajo vibrando
         juce::Path string;
@@ -2013,6 +2186,10 @@ private:
         sketch (g, { { 130, 336 }, { 130, 356 } }, 3.0f); sketch (g, { { 310, 336 }, { 310, 356 } }, 3.0f);
         g.setFont (din (16.0f)); thick (g, "SINE  /  TRIANGLE  /  SAW", 310, 412, 180, 18, juce::Justification::centred);
     }
+
+    // adornos animados de PLOMO y NEGRO: x, y, tamano, tipo
+    static constexpr float mainToys[7][4] = { {36,176,9,1}, {38,300,10,2}, {766,190,10,3},
+                                              {763,300,9,1}, {324,348,8,5}, {478,354,8,0}, {214,238,7,0} };
 
     static void part (juce::Graphics& g, juce::Rectangle<float> r, juce::Colour fill, juce::Colour ink, float corner = 4)
     {
