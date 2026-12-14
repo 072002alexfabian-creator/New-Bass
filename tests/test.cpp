@@ -38,21 +38,21 @@ int main()
     punch->setValueNotifyingHost (0.7f);
     if (! p.saveUserPreset ("Prueba temporal")) ++bad;
     {   // clasificacion por genero
-        auto genreOfUser = [] (const char* n) { return bob::genreOfPreset (BobBass::userFolder().getChildFile (juce::String (n) + ".xml")); };
+        auto genreOfUser = [] (const char* n) { return bob::genreOfPreset (BobBass::presetFile ("Mis presets/" + juce::String (n))); };
         if (bob::genreFromName ("Mi City Pop bajo") != "CITY POP" || bob::genreFromName ("J-Pop 01") != "J-POP") ++bad;
-        p.loadFactory (10); p.saveUserPreset ("Mio sin pistas");
-        if (genreOfUser ("Mio sin pistas") != bob::presets[10].genre) ++bad;
-        auto xml = juce::parseXML (BobBass::userFolder().getChildFile ("Mio sin pistas.xml"));
+        p.loadFactory (25); p.saveUserPreset ("Mio sin pistas");
+        if (genreOfUser ("Mio sin pistas") != bob::presets[25].genre) ++bad;
+        auto xml = juce::parseXML (BobBass::presetFile ("Mis presets/Mio sin pistas"));
         xml->removeAttribute ("genre");
         std::printf ("clasificado por sonido: %s\n", bob::genreFromSound (*xml).toRawUTF8());
         if (bob::genreFromSound (*xml) != "DNB") ++bad;
-        BobBass::userFolder().getChildFile ("Mio sin pistas.xml").deleteFile();
+        BobBass::presetFile ("Mis presets/Mio sin pistas").deleteFile();
         p.loadFactory (0); punch->setValueNotifyingHost (0.7f);
     }
     p.loadFactory (2);
-    if (std::abs (punch->getValue() - bob::presets[2].p.punch) > 0.01f || p.userName.isNotEmpty()) ++bad;
-    if (! p.loadUserPreset ("Prueba temporal") || std::abs (punch->getValue() - 0.7f) > 0.01f) ++bad;
-    BobBass::userFolder().getChildFile ("Prueba temporal.xml").deleteFile();
+    if (std::abs (punch->getValue() - bob::presets[2].p.punch) > 0.01f || p.displayName() != bob::presets[2].name) ++bad;
+    if (! p.loadUserPreset ("Mis presets/Prueba temporal") || std::abs (punch->getValue() - 0.7f) > 0.01f) ++bad;
+    BobBass::presetFile ("Mis presets/Prueba temporal").deleteFile();
     p.loadFactory (5);
     p.prepareToPlay (48000, 512);
     std::unique_ptr<juce::AudioProcessorEditor> e (p.createEditor());
@@ -73,7 +73,7 @@ int main()
     // todos los efectos encendidos a tope
     for (auto id : { "hyperOn", "dimOn", "eqOn", "distOn" }) p.apvts.getParameter (id)->setValueNotifyingHost (1.0f);
     for (auto id : { "g1", "g2", "drive", "unison" })        p.apvts.getParameter (id)->setValueNotifyingHost (1.0f);
-    p.apvts.getParameter ("cents")->setValueNotifyingHost (0.0f);
+    p.apvts.getParameter ("oct")->setValueNotifyingHost (0.0f);
     for (int t = 0; t < 5; ++t)
     {
         p.apvts.getParameter ("type")->setValueNotifyingHost ((float) t / 4.0f);
@@ -131,44 +131,55 @@ int main()
         };
         p.loadFactory (13);
         click ("SAVE"); click ("GUARDAR");
-        if (p.userName.isEmpty() || ! BobBass::userFolder().getChildFile (p.userName + ".xml").existsAsFile()) ++bad;
+        if (! p.userName.startsWith ("Mis presets/") || ! BobBass::presetFile (p.userName).existsAsFile()) ++bad;
+        BobBass::presetFile (p.userName).deleteFile();
         std::printf ("guardado: %s\n", p.userName.toRawUTF8());
         p.loadFactory (13);
     }
     {   // ventana de presets
         p.theme = 0;
-        BobBass::setInList ("favoritos.txt", "Moog - Yokohama", true);
+        BobBass::setInList ("favoritos.txt", "Deep - Sotano", true);
+        if (BobBass::presetList().size() != 35) ++bad;
+        p.loadFactory (0);
         e.reset (p.createEditor());
         for (auto* c : e->getChildComponent (0)->getChildren())
             if (auto* btn = dynamic_cast<juce::TextButton*> (c))
-                if (btn->getButtonText() == p.getProgramName (p.getCurrentProgram())) btn->onClick();
+                if (btn->getButtonText() == p.displayName()) btn->onClick();
         juce::MessageManager::getInstance()->runDispatchLoopUntil (100);
         juce::File f ("/tmp/bob_browser.png"); f.deleteFile();
         juce::FileOutputStream out (f);
         juce::PNGImageFormat().writeImageToStream (e->createComponentSnapshot (e->getLocalBounds()), out);
         {   // flechas: cambian de preset con la ventana de presets abierta
-            const int before = p.getCurrentProgram();
+            const auto before = p.userName;
             auto* panel = e->getChildComponent (0);
             panel->keyPressed (juce::KeyPress (juce::KeyPress::downKey));
-            if (p.getCurrentProgram() == before && p.userName.isEmpty()) ++bad;
+            if (p.userName == before) ++bad;
             panel->keyPressed (juce::KeyPress (juce::KeyPress::upKey));
-            if (p.getCurrentProgram() != before) ++bad;
+            if (p.userName != before) ++bad;
         }
-        // borrar con la tecla Delete y ver los demas robots
         for (auto* c : e->getChildComponent (0)->getChildren())
             for (auto* inner : c->getChildren())
                 if (auto* list = dynamic_cast<juce::ListBox*> (inner))
                 {
-                    list->selectRow (0);
+                    list->selectRow (3);                 // Enter = doble clic: carga y cierra
+                    list->keyPressed (juce::KeyPress (juce::KeyPress::returnKey));
+                    if (p.displayName() != bob::presets[3].name || c->isVisible()) ++bad;
+                    c->setVisible (true);
+                    list->selectRow (0);                 // borrar el archivo y restaurar
                     list->keyPressed (juce::KeyPress (juce::KeyPress::deleteKey));
-                    if (! BobBass::readList ("borrados.txt").contains (bob::presets[0].name)) ++bad;
-                    list->scrollToEnsureRowIsOnscreen (11);
-                    juce::MessageManager::getInstance()->runDispatchLoopUntil (100);
-                    juce::File f2 ("/tmp/bob_browser2.png"); f2.deleteFile();
-                    juce::FileOutputStream out2 (f2);
-                    juce::PNGImageFormat().writeImageToStream (e->createComponentSnapshot (e->getLocalBounds()), out2);
+                    if (BobBass::presetFile (BobBass::factoryId (0)).exists() || BobBass::presetList().size() != 34) ++bad;
+                    p.installPresets (false);            // abrir de nuevo no lo resucita
+                    if (BobBass::presetList().size() != 34) ++bad;
+                    p.installPresets (true);
+                    if (BobBass::presetList().size() != 35) ++bad;
                 }
-        BobBass::userFolder().getSiblingFile ("borrados.txt").deleteFile();
+        // mover un archivo a una carpeta propia no lo duplica al restaurar
+        const auto moved = BobBass::presetRoot().getChildFile ("Favoritos/Tube - Cobre.xml");
+        moved.getParentDirectory().createDirectory();
+        BobBass::presetFile ("Tube/Tube - Cobre").moveFileTo (moved);
+        p.installPresets (true);
+        if (BobBass::presetList().size() != 35 || ! p.loadUserPreset ("Favoritos/Tube - Cobre")) ++bad;
+        std::printf ("carpeta: %s (%d)\n", BobBass::presetRoot().getFullPathName().toRawUTF8(), BobBass::presetList().size());
     }
     {   // energia del sub (31-62 Hz) frente a los graves (62-250 Hz), y corte del HP
         auto bands = [&] (int preset, int note, float hpHz)
@@ -251,7 +262,7 @@ int main()
             w->writeFromAudioSampleBuffer (a, 0, 500);
         }
     }
-    {   // demo: los 15 presets en orden, con el mismo ritmo de 3 segundos
+    {   // demo: todos los presets en orden, con el mismo ritmo de 3 segundos
         juce::File f ("/tmp/demo15.wav"); f.deleteFile();
         juce::WavAudioFormat wav;
         std::unique_ptr<juce::AudioFormatWriter> w (wav.createWriterFor (new juce::FileOutputStream (f), 48000, 2, 16, {}, 0));

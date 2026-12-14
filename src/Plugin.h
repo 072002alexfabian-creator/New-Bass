@@ -21,22 +21,27 @@ public:
     bool producesMidi() const override { return false; }
     double getTailLengthSeconds() const override { return 0.5; }
     int getNumPrograms() override { return bob::numPresets; }
-    int getCurrentProgram() override { return program.load(); }
+    int getCurrentProgram() override { return juce::jmax (0, program.load()); }
     void setCurrentProgram (int) override;
     const juce::String getProgramName (int i) override { return bob::presets[i].name; }
     void changeProgramName (int, const juce::String&) override {}
     void getStateInformation (juce::MemoryBlock&) override;
     void setStateInformation (const void*, int) override;
 
-    // presets guardados por el usuario
-    static juce::File userFolder();
-    bool saveUserPreset (const juce::String& name);
-    bool loadUserPreset (const juce::String& name);
+    // los presets son archivos .xml en Documentos/New Bass/Presets; se pueden mover y borrar
+    static juce::File dataFolder();                        // favoritos y ajustes
+    static juce::File presetRoot();
+    static juce::File presetFile (const juce::String& id) { return presetRoot().getChildFile (id + ".xml"); }
+    static juce::StringArray presetList();                 // "Carpeta/Nombre", en orden
+    static juce::String factoryId (int index);
+    void installPresets (bool restore);                    // escribe los originales que falten
+    bool saveUserPreset (const juce::String& name);        // en "Mis presets"
+    bool loadUserPreset (const juce::String& id);
     void loadFactory (int index) { program = -1; setCurrentProgram (index); }
-    // listas guardadas en disco: favoritos y presets de fabrica borrados
+    juce::String displayName() const { return userName.fromLastOccurrenceOf ("/", false, false); }
     static juce::StringArray readList (const juce::String& file);
     static void setInList (const juce::String& file, const juce::String& name, bool in);
-    juce::String userName;                      // vacio si es un preset de fabrica
+    juce::String userName;                      // preset actual: "Carpeta/Nombre"
 
     juce::AudioProcessorValueTreeState apvts;
     juce::MidiKeyboardState keys;
@@ -46,6 +51,7 @@ public:
 private:
     void resetFx();
     void applyPreset (int index);
+    std::vector<std::pair<juce::String, float>> presetValues (int index) const;
     void setValue (const char* id, float value);
     void applyState (const juce::ValueTree& state);
     bob::Master master;

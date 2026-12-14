@@ -12,7 +12,7 @@ struct Params
 {
     float punch, grosor, wave, lp, hp, chorus;                       // controles visibles
     float unison, detune, sub, cutoff, reso, envAmt, decay, sustain, release, glide, attack;  // del preset
-    float cents = 0;     // tono: -3600..3600 (3 octavas)
+    float oct = 0;       // octavas: -3..3
     float level = 1;     // menos de 1 = mas limpio (no satura la salida)
     float bounce = 0;    // TRANSIENT: click y golpe de kick al empezar la nota
     float wobble = 0;    // LFO del filtro (0 = sin wobble)
@@ -197,7 +197,7 @@ public:
         const float pDec  = std::exp (-1.0f / (0.022f * sr));
         const float cDec  = std::exp (-1.0f / (0.004f * sr));
         const float fDec  = std::exp (-1.0f / (std::max (0.02f, p.decay * 0.7f) * sr));
-        const float tune  = std::pow (2.0f, p.cents / 1200.0f);
+        const float tune  = std::pow (2.0f, std::round (p.oct));
         const Click& k    = clicks[std::clamp ((int) std::lround (p.clickType), 0, 4)];
         const float gNoise = coeff (k.noiseHz), gNoiseLow = coeff (k.noiseHz * 0.2f);
         const float gShelf = coeff (160.0f), gBbd = coeff (8500.0f), gWet = coeff (180.0f);
