@@ -53,7 +53,7 @@ int main()
     if (std::abs (punch->getValue() - bob::presets[2].p.punch) > 0.01f || p.userName.isNotEmpty()) ++bad;
     if (! p.loadUserPreset ("Prueba temporal") || std::abs (punch->getValue() - 0.7f) > 0.01f) ++bad;
     BobBass::userFolder().getChildFile ("Prueba temporal.xml").deleteFile();
-    p.loadFactory (13);
+    p.loadFactory (5);
     p.prepareToPlay (48000, 512);
     std::unique_ptr<juce::AudioProcessorEditor> e (p.createEditor());
     juce::AudioBuffer<float> b (2, 512);
@@ -146,6 +146,14 @@ int main()
         juce::File f ("/tmp/bob_browser.png"); f.deleteFile();
         juce::FileOutputStream out (f);
         juce::PNGImageFormat().writeImageToStream (e->createComponentSnapshot (e->getLocalBounds()), out);
+        {   // flechas: cambian de preset con la ventana de presets abierta
+            const int before = p.getCurrentProgram();
+            auto* panel = e->getChildComponent (0);
+            panel->keyPressed (juce::KeyPress (juce::KeyPress::downKey));
+            if (p.getCurrentProgram() == before && p.userName.isEmpty()) ++bad;
+            panel->keyPressed (juce::KeyPress (juce::KeyPress::upKey));
+            if (p.getCurrentProgram() != before) ++bad;
+        }
         // borrar con la tecla Delete y ver los demas robots
         for (auto* c : e->getChildComponent (0)->getChildren())
             for (auto* inner : c->getChildren())
@@ -241,6 +249,27 @@ int main()
             if (block % 48 == 36) mm.addEvent (juce::MidiMessage::noteOff (1, 36), 0);
             p.processBlock (a, mm);
             w->writeFromAudioSampleBuffer (a, 0, 500);
+        }
+    }
+    {   // demo: los 15 presets en orden, con el mismo ritmo de 3 segundos
+        juce::File f ("/tmp/demo15.wav"); f.deleteFile();
+        juce::WavAudioFormat wav;
+        std::unique_ptr<juce::AudioFormatWriter> w (wav.createWriterFor (new juce::FileOutputStream (f), 48000, 2, 16, {}, 0));
+        juce::AudioBuffer<float> a (2, 500);
+        const int notes[6] = { 36, 36, 48, 39, 41, 43 };
+        for (int i = 0; i < bob::numPresets; ++i)
+        {
+            p.loadFactory (i);
+            p.prepareToPlay (48000, 500);
+            for (int block = 0; block < 288; ++block)
+            {
+                juce::MidiBuffer mm;
+                const int step = block / 40;
+                if (step < 6 && block % 40 == 0)  mm.addEvent (juce::MidiMessage::noteOn  (1, notes[step], 0.95f), 0);
+                if (step < 6 && block % 40 == 30) mm.addEvent (juce::MidiMessage::noteOff (1, notes[step]), 0);
+                p.processBlock (a, mm);
+                w->writeFromAudioSampleBuffer (a, 0, 500);
+            }
         }
     }
     std::printf ("presets=%d fallos=%d\n", bob::numPresets, bad);

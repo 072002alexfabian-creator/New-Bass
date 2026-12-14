@@ -16,6 +16,7 @@ struct Params
     float level = 1;     // menos de 1 = mas limpio (no satura la salida)
     float bounce = 0;    // TRANSIENT: click y golpe de kick al empezar la nota
     float wobble = 0;    // LFO del filtro (0 = sin wobble)
+    float moog = 0;      // 0 = normal, 1 = filtro tipo Moog (24 dB, con empuje)
     float clickType = 0; // EDM, Pop, RnB, DnB, House
 };
 
@@ -146,7 +147,7 @@ public:
         freq = target = 55.0f;
         for (int i = 0; i < maxUnison; ++i) phase[(size_t) i] = 0.17f * (float) i;
         for (int i = 0; i < 4; ++i) widePhase[(size_t) i] = 0.23f + 0.19f * (float) i;
-        subPhase = 0; wobPhase = 0; noiseLo = {}; noiseHi = {}; ladder = {}; lows = {}; bbdL = {}; bbdR = {}; wetHpL = {}; wetHpR = {};
+        subPhase = 0; wobPhase = 0; noiseLo = {}; noiseHi = {}; ladder = {}; ladder2 = {}; lows = {}; bbdL = {}; bbdR = {}; wetHpL = {}; wetHpR = {};
         std::fill (delayL.begin(), delayL.end(), 0.0f);
         std::fill (delayR.begin(), delayR.end(), 0.0f);
     }
@@ -185,7 +186,8 @@ public:
         const float glide = p.glide < 0.005f ? 1.0f : 1.0f - std::exp (-1.0f / (p.glide * sr));
         const float aUp   = 1.0f - std::exp (-1.0f / (std::max (0.0015f, p.attack * 0.35f) * sr));
         // de la sierra hacia la derecha se suman 4 voces desafinadas (tipo unison)
-        const float wide  = std::clamp ((p.wave - 0.3f) / 0.7f, 0.0f, 1.0f);
+        const float wide  = std::clamp ((p.wave - 0.3f) / 0.7f, 0.0f, 1.0f) * (1.0f - 0.85f * p.moog);
+        const float push  = 1.0f + 2.0f * p.moog;
         const float cents[4] = { -24.0f, -11.0f, 13.0f, 26.0f };
         float wideRatio[4];
         for (int v = 0; v < 4; ++v) wideRatio[v] = std::pow (2.0f, cents[v] * (0.4f + 0.6f * wide) / 1200.0f);
@@ -261,7 +263,11 @@ public:
             wobPhase += p.wobble * 10.0f / sr; if (wobPhase >= 1.0f) wobPhase -= 1.0f;
             const float wob = p.wobble > 0.0f ? 2.2f * std::sin (2.0f * pi * wobPhase) : 0.0f;
             const float cut = p.cutoff * std::pow (2.0f, (p.envAmt + 1.5f * p.punch) * fenv + wob);
-            float x = ladder.process (osc * norm * wideNorm, coeff (cut), 2.0f - 1.8f * p.reso, false);
+            float in = osc * norm * wideNorm;
+            if (p.moog > 0.0f) in += (std::tanh (push * in) / std::tanh (push) - in) * p.moog;
+            const float gCut = coeff (cut);
+            float x = ladder.process (in, gCut, 2.0f - 1.8f * p.reso, false);
+            if (p.moog > 0.0f) x += (ladder2.process (x, gCut, 1.5f, false) * (1.0f + 0.6f * p.reso) - x) * p.moog;
             x += click * p.punch * 0.5f * std::sin (2.0f * pi * phase[0] * 6.0f);
             x *= amp * vel * (1.0f + 0.9f * p.punch * penv);
             penv *= pDec; click *= cDec; fenv *= fDec;
@@ -321,7 +327,7 @@ private:
     std::array<int, 16> stack {};
     std::array<float, maxUnison> phase {};
     std::array<float, 4> widePhase {};
-    Svf ladder;
+    Svf ladder, ladder2;
     OnePole noiseLo, noiseHi, lows, bbdL, bbdR, wetHpL, wetHpR;
     std::vector<float> delayL, delayR;
 };

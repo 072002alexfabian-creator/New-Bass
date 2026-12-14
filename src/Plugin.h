@@ -55,5 +55,5 @@ private:
     std::atomic<float>* gainDb = nullptr;
     float lastGain = 1.0f;
     std::array<std::atomic<float>*, bob::numFx> fxRaw {};
-    std::array<std::atomic<float>*, 21> raw {};
+    std::array<std::atomic<float>*, 22> raw {};
 };
