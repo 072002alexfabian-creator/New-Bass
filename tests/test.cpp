@@ -37,8 +37,20 @@ int main()
     auto* punch = p.apvts.getParameter ("punch");
     punch->setValueNotifyingHost (0.7f);
     if (! p.saveUserPreset ("Prueba temporal")) ++bad;
+    {   // clasificacion por genero
+        auto genreOfUser = [] (const char* n) { return bob::genreOfPreset (BobBass::userFolder().getChildFile (juce::String (n) + ".xml")); };
+        if (bob::genreFromName ("Mi City Pop bajo") != "CITY POP" || bob::genreFromName ("J-Pop 01") != "J-POP") ++bad;
+        p.loadFactory (10); p.saveUserPreset ("Mio sin pistas");
+        if (genreOfUser ("Mio sin pistas") != bob::presets[10].genre) ++bad;
+        auto xml = juce::parseXML (BobBass::userFolder().getChildFile ("Mio sin pistas.xml"));
+        xml->removeAttribute ("genre");
+        std::printf ("clasificado por sonido: %s\n", bob::genreFromSound (*xml).toRawUTF8());
+        if (bob::genreFromSound (*xml) != "DNB") ++bad;
+        BobBass::userFolder().getChildFile ("Mio sin pistas.xml").deleteFile();
+        p.loadFactory (0); punch->setValueNotifyingHost (0.7f);
+    }
     p.loadFactory (2);
-    if (punch->getValue() > 0.01f || p.userName.isNotEmpty()) ++bad;
+    if (std::abs (punch->getValue() - bob::presets[2].p.punch) > 0.01f || p.userName.isNotEmpty()) ++bad;
     if (! p.loadUserPreset ("Prueba temporal") || std::abs (punch->getValue() - 0.7f) > 0.01f) ++bad;
     BobBass::userFolder().getChildFile ("Prueba temporal.xml").deleteFile();
     p.loadFactory (13);
@@ -61,7 +73,7 @@ int main()
     // todos los efectos encendidos a tope
     for (auto id : { "hyperOn", "dimOn", "eqOn", "distOn" }) p.apvts.getParameter (id)->setValueNotifyingHost (1.0f);
     for (auto id : { "g1", "g2", "drive", "unison" })        p.apvts.getParameter (id)->setValueNotifyingHost (1.0f);
-    p.apvts.getParameter ("oct")->setValueNotifyingHost (0.0f);
+    p.apvts.getParameter ("cents")->setValueNotifyingHost (0.0f);
     for (int t = 0; t < 5; ++t)
     {
         p.apvts.getParameter ("type")->setValueNotifyingHost ((float) t / 4.0f);
@@ -108,7 +120,7 @@ int main()
             if (! std::isfinite (b.getSample (0, s)) || std::abs (b.getSample (0, s)) > 1.0f) ++bad;
     }
     p.loadFactory (13);
-    if (p.apvts.getParameter ("distOn")->getValue() > 0.5f) ++bad;
+    if (p.apvts.getParameter ("hyperOn")->getValue() > 0.5f != bob::presets[13].fx.hyper > 0) ++bad;
     {   // guardar desde los botones: SAVE y GUARDAR, sin teclear nada
         e.reset (p.createEditor());
         auto click = [&e] (const juce::String& text)
@@ -125,6 +137,7 @@ int main()
     }
     {   // ventana de presets
         p.theme = 0;
+        BobBass::setInList ("favoritos.txt", "Moog - Yokohama", true);
         e.reset (p.createEditor());
         for (auto* c : e->getChildComponent (0)->getChildren())
             if (auto* btn = dynamic_cast<juce::TextButton*> (c))
@@ -133,6 +146,59 @@ int main()
         juce::File f ("/tmp/bob_browser.png"); f.deleteFile();
         juce::FileOutputStream out (f);
         juce::PNGImageFormat().writeImageToStream (e->createComponentSnapshot (e->getLocalBounds()), out);
+        // borrar con la tecla Delete y ver los demas robots
+        for (auto* c : e->getChildComponent (0)->getChildren())
+            for (auto* inner : c->getChildren())
+                if (auto* list = dynamic_cast<juce::ListBox*> (inner))
+                {
+                    list->selectRow (0);
+                    list->keyPressed (juce::KeyPress (juce::KeyPress::deleteKey));
+                    if (! BobBass::readList ("borrados.txt").contains (bob::presets[0].name)) ++bad;
+                    list->scrollToEnsureRowIsOnscreen (11);
+                    juce::MessageManager::getInstance()->runDispatchLoopUntil (100);
+                    juce::File f2 ("/tmp/bob_browser2.png"); f2.deleteFile();
+                    juce::FileOutputStream out2 (f2);
+                    juce::PNGImageFormat().writeImageToStream (e->createComponentSnapshot (e->getLocalBounds()), out2);
+                }
+        BobBass::userFolder().getSiblingFile ("borrados.txt").deleteFile();
+    }
+    {   // energia del sub (31-62 Hz) frente a los graves (62-250 Hz), y corte del HP
+        auto bands = [&] (int preset, int note, float hpHz)
+        {
+            p.loadFactory (preset);
+            if (hpHz > 0) p.apvts.getParameter ("hp")->setValueNotifyingHost (p.apvts.getParameter ("hp")->convertTo0to1 (hpHz));
+            p.prepareToPlay (48000, 512);
+            std::vector<float> x;
+            for (int block = 0; block < 80; ++block)
+            {
+                juce::MidiBuffer mm;
+                if (block == 0) mm.addEvent (juce::MidiMessage::noteOn (1, note, 0.9f), 0);
+                p.processBlock (b, mm);
+                for (int s = 0; s < 512; ++s) x.push_back (b.getSample (0, s));
+            }
+            double sub = 0, low = 0;
+            const int N = 24000;
+            for (int bin = 10; bin < 125; ++bin)       // pasos de 2 Hz
+            {
+                double re = 0, im = 0;
+                for (int s = 0; s < N; ++s)
+                {
+                    const double w = 0.5 - 0.5 * std::cos (6.283185307 * s / N), a = 6.283185307 * bin * s / N;
+                    re += w * x[(size_t) s] * std::cos (a); im += w * x[(size_t) s] * std::sin (a);
+                }
+                (bin < 31 ? sub : low) += re * re + im * im;
+            }
+            return std::pair<double, double> (10 * std::log10 (sub + 1e-9), 10 * std::log10 (low + 1e-9));
+        };
+        for (int i = 0; i < bob::numPresets; ++i)
+        {
+            const auto v = bands (i, 36, 0);
+            std::printf ("sub %-22s %.1f dB  graves %.1f dB\n", bob::presets[i].name, v.first, v.second);
+            p.loadFactory (i);
+        }
+        const auto open = bands (0, 36, 20), shut = bands (0, 36, 700);
+        std::printf ("HP 20: sub %.1f  |  HP 700: sub %.1f\n", open.first, shut.first);
+        if (open.first - shut.first < 60) ++bad;
     }
     for (int z = 50; z <= 100; z += 10)        // cada tamano de ventana
     {

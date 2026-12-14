@@ -12,9 +12,11 @@ struct Params
 {
     float punch, grosor, wave, lp, hp, chorus;                       // controles visibles
     float unison, detune, sub, cutoff, reso, envAmt, decay, sustain, release, glide, attack;  // del preset
-    float oct = 0;
+    float cents = 0;     // tono: -3600..3600 (3 octavas)
     float level = 1;     // menos de 1 = mas limpio (no satura la salida)
     float bounce = 0;    // TRANSIENT: click y golpe de kick al empezar la nota
+    float wobble = 0;    // LFO del filtro (0 = sin wobble)
+    float clickType = 0; // EDM, Pop, RnB, DnB, House
 };
 
 inline float polyBlep (float t, float dt)
@@ -78,15 +80,51 @@ struct OnePole
     }
 };
 
-// Butterworth de 3er orden = 18 dB/oct
-struct Filter18
+// Ataque de ruido tipo kick, uno por estilo
+struct Click { float hz, sweep, sweepT, toneT, tone, noise, noiseT, noiseHz, semis, semiT; };
+inline const Click clicks[5] = {
+    { 2000, 2200, .0015f, .006f, .55f, .35f, .004f, 5000, 30, .018f },   // EDM
+    { 1300,  900, .002f,  .008f, .45f, .30f, .006f, 3000, 18, .024f },   // Pop
+    {  650,  500, .003f,  .014f, .55f, .22f, .010f, 1800, 12, .035f },   // RnB
+    { 3400, 2500, .001f,  .004f, .35f, .75f, .006f, 8000, 36, .009f },   // DnB
+    { 1500, 1500, .002f,  .010f, .50f, .45f, .012f, 4000, 24, .030f } }; // House
+
+// transparente hasta 0.8; por encima redondea para no pasar de 1
+inline float softLimit (float x)
 {
-    OnePole one; Svf two;
-    float process (float in, float g, bool high)
+    const float a = std::abs (x);
+    return a <= 0.8f ? x : std::copysign (0.8f + 0.2f * std::tanh ((a - 0.8f) * 5.0f), x);
+}
+
+// Salida: junta el sub limpio y aplica HP y LP de 24 dB/oct a TODO el sonido
+class Master
+{
+public:
+    void prepare (double rate) { sr = (float) rate; hpF = {}; lpF = {}; fh = fl = -1; }
+
+    void process (float* left, float* right, const float* sub, int n, float hp, float lp)
     {
-        const float low = one.low (in, g);
-        return two.process (high ? in - low : low, g, 1.0f, high);
+        if (fh < 0) { fh = hp; fl = lp; }
+        const float smooth = 1.0f - std::exp (-1.0f / (0.01f * sr));
+        for (int s = 0; s < n; ++s)
+        {
+            fh += (hp - fh) * smooth;  fl += (lp - fl) * smooth;
+            const float gh = coeff (fh), gl = coeff (fl);
+            float* out[2] = { left + s, right + s };
+            for (size_t c = 0; c < 2; ++c)
+            {
+                float x = (*out[c] + sub[s]) * 0.52f;
+                x = hpF[c][1].process (hpF[c][0].process (x, gh, 1.848f, true), gh, 0.765f, true);
+                x = lpF[c][1].process (lpF[c][0].process (x, gl, 1.848f, false), gl, 0.765f, false);
+                *out[c] = softLimit (x);
+            }
+        }
     }
+
+private:
+    float coeff (float f) const { return std::tan (pi * std::clamp (f, 10.0f, sr * 0.45f) / sr); }
+    float sr = 44100, fh = -1, fl = -1;
+    std::array<std::array<Svf, 2>, 2> hpF {}, lpF {};
 };
 
 class Engine
@@ -108,7 +146,7 @@ public:
         freq = target = 55.0f;
         for (int i = 0; i < maxUnison; ++i) phase[(size_t) i] = 0.17f * (float) i;
         for (int i = 0; i < 4; ++i) widePhase[(size_t) i] = 0.23f + 0.19f * (float) i;
-        subPhase = 0; ladder = {}; lpF = {}; hpF = {}; lows = {}; bbdL = {}; bbdR = {}; wetHpL = {}; wetHpR = {};
+        subPhase = 0; wobPhase = 0; noiseLo = {}; noiseHi = {}; ladder = {}; lows = {}; bbdL = {}; bbdR = {}; wetHpL = {}; wetHpR = {};
         std::fill (delayL.begin(), delayL.end(), 0.0f);
         std::fill (delayR.begin(), delayR.end(), 0.0f);
     }
@@ -140,7 +178,7 @@ public:
 
     void allOff() { held = 0; gate = false; stage = 0; }
 
-    void render (float* left, float* right, int n, const Params& p)
+    void render (float* left, float* right, float* subOut, int n, const Params& p)
     {
         glideTime = p.glide;
         const int voices = std::clamp ((int) std::lround (p.unison), 1, maxUnison);
@@ -157,8 +195,9 @@ public:
         const float pDec  = std::exp (-1.0f / (0.022f * sr));
         const float cDec  = std::exp (-1.0f / (0.004f * sr));
         const float fDec  = std::exp (-1.0f / (std::max (0.02f, p.decay * 0.7f) * sr));
-        const float gHp   = coeff (p.hp), gLp = coeff (p.lp);
-        const float octave = std::pow (2.0f, std::round (p.oct));
+        const float tune  = std::pow (2.0f, p.cents / 1200.0f);
+        const Click& k    = clicks[std::clamp ((int) std::lround (p.clickType), 0, 4)];
+        const float gNoise = coeff (k.noiseHz), gNoiseLow = coeff (k.noiseHz * 0.2f);
         const float gShelf = coeff (160.0f), gBbd = coeff (8500.0f), gWet = coeff (180.0f);
         const float drive = 1.0f + 2.2f * p.grosor;
         const float rate  = 0.513f + 0.35f * p.chorus;   // Juno: I = 0.513 Hz, II = 0.863 Hz
@@ -183,18 +222,19 @@ public:
             if (p.bounce > 0.0f && age < sr * 0.25f)
             {
                 const float t = age / sr;
-                semis = 30.0f * p.bounce * p.bounce * std::exp (-t / 0.018f);
-                // parte 2: el "tic" del mazo, alrededor de 2 kHz, con una pizca de ruido
-                clickPhase += (2000.0f + 2200.0f * std::exp (-t / 0.0015f)) / sr;
+                semis = k.semis * p.bounce * p.bounce * std::exp (-t / k.semiT);
+                // parte 2: el "tic" del mazo (tono + ruido filtrado)
+                clickPhase += (k.hz + k.sweep * std::exp (-t / k.sweepT)) / sr;
                 if (clickPhase >= 1.0f) clickPhase -= 1.0f;
                 seed = seed * 1664525u + 1013904223u;
-                const float noise = (float) (seed >> 9) / 4194304.0f - 1.0f;
+                float noise = noiseLo.low ((float) (seed >> 9) / 4194304.0f - 1.0f, gNoise);
+                noise -= noiseHi.low (noise, gNoiseLow);
                 const float attack = std::min (1.0f, t / 0.0004f);
-                tick = p.bounce * attack * (0.55f * std::sin (2.0f * pi * clickPhase) * std::exp (-t / 0.006f)
-                                            + 0.18f * noise * std::exp (-t / 0.0018f));
+                tick = p.bounce * attack * (k.tone * std::sin (2.0f * pi * clickPhase) * std::exp (-t / k.toneT)
+                                            + 1.6f * k.noise * noise * std::exp (-t / k.noiseT));
                 age += 1.0f;
             }
-            const float f = freq * octave * (1.0f + p.punch * 3.0f * penv)
+            const float f = freq * tune * (1.0f + p.punch * 3.0f * penv)
                             * (semis > 0.001f ? std::pow (2.0f, semis / 12.0f) : 1.0f);
             float osc = 0;
             for (int v = 0; v < voices; ++v)
@@ -211,11 +251,16 @@ public:
                 osc += morph (p.wave, ph, dt) * wide * (float) std::sqrt ((float) voices) * 0.75f;
                 ph += dt; if (ph >= 1.0f) ph -= 1.0f;
             }
-            // sub: una octava abajo; si quedaria inaudible, se queda en la nota
-            subPhase += f * (freq * octave * 0.5f < 32.0f ? 1.0f : 0.5f) / sr;
+            // sub: siempre entre 31 y 62 Hz, sea cual sea la nota
+            float low = f;
+            while (low >= 62.0f) low *= 0.5f;
+            while (low > 1.0f && low < 31.0f) low *= 2.0f;
+            subPhase += low / sr;
             if (subPhase >= 1.0f) subPhase -= 1.0f;
 
-            const float cut = p.cutoff * std::pow (2.0f, (p.envAmt + 1.5f * p.punch) * fenv);
+            wobPhase += p.wobble * 10.0f / sr; if (wobPhase >= 1.0f) wobPhase -= 1.0f;
+            const float wob = p.wobble > 0.0f ? 2.2f * std::sin (2.0f * pi * wobPhase) : 0.0f;
+            const float cut = p.cutoff * std::pow (2.0f, (p.envAmt + 1.5f * p.punch) * fenv + wob);
             float x = ladder.process (osc * norm * wideNorm, coeff (cut), 2.0f - 1.8f * p.reso, false);
             x += click * p.punch * 0.5f * std::sin (2.0f * pi * phase[0] * 6.0f);
             x *= amp * vel * (1.0f + 0.9f * p.punch * penv);
@@ -226,18 +271,13 @@ public:
             const float sat = (std::tanh (drive * x + 0.12f) - std::tanh (0.12f)) / std::tanh (drive);
             x += (sat - x) * (0.6f * p.grosor);
 
-            x = hpF.process (x, gHp, true);
-            x = lpF.process (x, gLp, false);
-
-            // el sub entra limpio: sin saturacion, filtros ni chorus
-            const float sub = std::sin (2.0f * pi * subPhase) * p.sub * 0.75f * amp * vel;
-            x += sub;
-            x += tick * vel;       // limpio y sin pasar por el LP
+            subOut[s] = std::sin (2.0f * pi * subPhase) * p.sub * 1.2f * amp * vel;   // limpio
+            x += tick * vel;
 
             // Chorus: retardo BBD con LFO triangular invertido en cada lado
             lfo += rate / sr; if (lfo >= 1.0f) lfo -= 1.0f;
             const float tri = lfo < 0.5f ? 4.0f * lfo - 1.0f : 3.0f - 4.0f * lfo;
-            delayL[write] = delayR[write] = x - sub - tick * vel;
+            delayL[write] = delayR[write] = x - tick * vel;
             float wl = bbdL.low (read (delayL, (3.5f + 1.85f * tri) * 0.001f * sr), gBbd);
             float wr = bbdR.low (read (delayR, (3.5f - 1.85f * tri) * 0.001f * sr), gBbd);
             wl -= wetHpL.low (wl, gWet);   // los graves quedan en mono
@@ -273,7 +313,7 @@ private:
     }
 
     float sr = 44100, freq = 55, target = 55, vel = 1, amp = 0, fenv = 0, penv = 0, click = 0;
-    float subPhase = 0, lfo = 0, glideTime = 0, age = 1.0e9f, clickPhase = 0;
+    float subPhase = 0, wobPhase = 0, lfo = 0, glideTime = 0, age = 1.0e9f, clickPhase = 0;
     unsigned int seed = 1;
     int stage = 0, held = 0;
     bool gate = false;
@@ -282,8 +322,7 @@ private:
     std::array<float, maxUnison> phase {};
     std::array<float, 4> widePhase {};
     Svf ladder;
-    Filter18 lpF, hpF;
-    OnePole lows, bbdL, bbdR, wetHpL, wetHpR;
+    OnePole noiseLo, noiseHi, lows, bbdL, bbdR, wetHpL, wetHpR;
     std::vector<float> delayL, delayR;
 };
 }

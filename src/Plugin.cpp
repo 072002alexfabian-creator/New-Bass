@@ -5,13 +5,13 @@ namespace
 {
 struct Spec { const char* id; const char* name; float lo, hi, skewMid; };
 // mismo orden que bob::Params
-const Spec specs[20] = {
+const Spec specs[21] = {
     {"punch","Punch",0,1,0}, {"grosor","Grosor",0,1,0}, {"wave","Onda",0,1,0},
     {"lp","LP",60,18000,1200}, {"hp","HP",20,1000,120}, {"chorus","Chorus",0,1,0},
     {"unison","Unison",1,8,0}, {"detune","Desafinado",0,50,0}, {"sub","Sub",0,1,0},
     {"cutoff","Filtro",60,8000,700}, {"reso","Resonancia",0,0.9f,0}, {"envamt","Env filtro",0,5,0},
     {"decay","Decay",0.02f,2,0.3f}, {"sustain","Sustain",0,1,0}, {"release","Release",0.01f,2,0.2f},
-    {"glide","Glide",0,0.3f,0}, {"attack","Attack",0.001f,2,0.15f}, {"oct","Octava",-3,3,0}, {"level","Nivel",0.2f,1,0}, {"bounce","Transient",0,1,0}
+    {"glide","Glide",0,0.3f,0}, {"attack","Attack",0.001f,2,0.15f}, {"cents","Tono (cents)",-3600,3600,0}, {"level","Nivel",0.2f,1,0}, {"bounce","Noise",0,1,0}, {"wobble","Wobble",0,1,0}
 };
 
 struct FxSpec { const char* id; const char* name; float lo, hi, mid, def; const char* choices; };
@@ -27,9 +27,10 @@ const FxSpec fxSpecs[bob::numFx] = {
     {"drive","Drive",0,1,0,0.35f,nullptr}, {"distmix","Dist Mix",0,1,0,1,nullptr},
     {"fmode","Filtro",0,2,0,0,"Off,Pre,Post"}, {"ftype","Tipo filtro",0,2,0,0,"LP,BP,HP"},
     {"ffreq","Dist Freq",40,12000,700,330,nullptr}, {"fq","Dist Q",0.3f,8,1.5f,1.9f,nullptr},
-    {"width","Ancho",0,1,0,0,nullptr},
+    {"width","Wider",0,1,0,0,nullptr},
     {"shape1","EQ Forma 1",0,2,0,1,"Shelf,Bell,Cut"}, {"shape2","EQ Forma 2",0,2,0,1,"Shelf,Bell,Cut"},
-    {"kickOn","Kick y Ancho",0,1,0,1,nullptr}
+    {"kickOn","Click y Stereo",0,1,0,1,nullptr},
+    {"clickType","Tipo de click",0,4,0,0,"EDM,Pop,RnB,DnB,House"}
 };
 
 float presetValue (int preset, int i)
@@ -46,7 +47,7 @@ juce::AudioParameterFloatAttributes shortText()
 juce::AudioProcessorValueTreeState::ParameterLayout layout()
 {
     juce::AudioProcessorValueTreeState::ParameterLayout l;
-    for (int i = 0; i < 20; ++i)
+    for (int i = 0; i < 21; ++i)
     {
         juce::NormalisableRange<float> r (specs[i].lo, specs[i].hi);
         if (specs[i].skewMid > 0) r.setSkewForCentre (specs[i].skewMid);
@@ -78,9 +79,65 @@ BobBass::BobBass()
     : AudioProcessor (BusesProperties().withOutput ("Output", juce::AudioChannelSet::stereo(), true)),
       apvts (*this, nullptr, "BOB", layout())
 {
-    for (int i = 0; i < 20; ++i) raw[(size_t) i] = apvts.getRawParameterValue (specs[i].id);
+    for (int i = 0; i < 21; ++i) raw[(size_t) i] = apvts.getRawParameterValue (specs[i].id);
     gainDb = apvts.getRawParameterValue ("gain");
     for (int i = 0; i < bob::numFx; ++i) fxRaw[(size_t) i] = apvts.getRawParameterValue (fxSpecs[i].id);
+    applyPreset (0);
+}
+
+void BobBass::setValue (const char* id, float value)
+{
+    auto* p = apvts.getParameter (id);
+    p->setValueNotifyingHost (p->convertTo0to1 (value));
+}
+
+void BobBass::applyPreset (int index)
+{
+    resetFx();
+    for (int i = 0; i < 21; ++i) setValue (specs[i].id, presetValue (index, i));
+    setValue ("gain", 0.0f);
+    const auto& f = bob::presets[index].fx;
+    if (f.hyper > 0) { setValue ("hyperOn", 1); setValue ("hmix", f.hyper); }
+    if (f.dim > 0)   { setValue ("dimOn", 1);   setValue ("dmix", f.dim); }
+    if (f.drive > 0) { setValue ("distOn", 1);  setValue ("drive", f.drive); setValue ("type", (float) f.type); setValue ("distmix", 0.5f); }
+    if (std::abs (f.low) + std::abs (f.high) > 0)
+    {
+        setValue ("eqOn", 1);
+        setValue ("f1", 45.0f); setValue ("g1", f.low); setValue ("g2", f.high);
+    }
+    setValue ("width", f.width);
+    setValue ("clickType", (float) f.click);
+}
+
+juce::StringArray BobBass::readList (const juce::String& file)
+{
+    juce::StringArray lines;
+    userFolder().getSiblingFile (file).readLines (lines);
+    lines.removeEmptyStrings();
+    return lines;
+}
+
+void BobBass::setInList (const juce::String& file, const juce::String& name, bool in)
+{
+    auto lines = readList (file);
+    lines.removeString (name);
+    if (in) lines.add (name);
+    const auto target = userFolder().getSiblingFile (file);
+    target.getParentDirectory().createDirectory();
+    target.replaceWithText (lines.joinIntoString ("\n"));
+}
+
+// preset o proyecto guardado; las versiones viejas usaban octavas
+void BobBass::applyState (const juce::ValueTree& state)
+{
+    for (const auto& child : state)
+    {
+        auto id = child.getProperty ("id").toString();
+        float value = (float) child.getProperty ("value");
+        if (id == "oct") { id = "cents"; value *= 1200.0f; }
+        if (auto* p = apvts.getParameter (id))
+            p->setValueNotifyingHost (p->convertTo0to1 (value));
+    }
 }
 
 void BobBass::resetFx()
@@ -98,17 +155,7 @@ void BobBass::setCurrentProgram (int index)
     if (index == program.load()) return;   // no pisar los ajustes del usuario
     program = index;
     userName.clear();
-    resetFx();
-    for (const auto& spec : specs)
-    {
-        auto* p = apvts.getParameter (spec.id);
-        p->setValueNotifyingHost (p->getDefaultValue());
-    }
-    for (int i = 0; i < 20; ++i)
-    {
-        auto* p = apvts.getParameter (specs[i].id);
-        p->setValueNotifyingHost (p->convertTo0to1 (presetValue (index, i)));
-    }
+    applyPreset (index);
 }
 
 juce::File BobBass::userFolder()
@@ -122,7 +169,15 @@ bool BobBass::saveUserPreset (const juce::String& name)
     const auto clean = juce::File::createLegalFileName (name.trim());
     if (clean.isEmpty() || userFolder().createDirectory().failed()) return false;
     auto xml = apvts.copyState().createXml();
-    if (xml == nullptr || ! xml->writeTo (userFolder().getChildFile (clean + ".xml"))) return false;
+    if (xml == nullptr) return false;
+    // genero: el que ya tenia, el que diga el nombre, o el del preset del que partio
+    const auto target = userFolder().getChildFile (clean + ".xml");
+    auto genre = userName == clean && target.existsAsFile() ? bob::genreOfPreset (target) : bob::genreFromName (clean);
+    if (genre.isEmpty())
+        genre = userName.isEmpty() ? juce::String (bob::presets[program.load()].genre)
+                                   : bob::genreOfPreset (userFolder().getChildFile (userName + ".xml"));
+    xml->setAttribute ("genre", genre);
+    if (! xml->writeTo (target)) return false;
     userName = clean;
     return true;
 }
@@ -133,9 +188,8 @@ bool BobBass::loadUserPreset (const juce::String& name)
     if (xml == nullptr || ! xml->hasTagName (apvts.state.getType().toString())) return false;
     const auto state = juce::ValueTree::fromXml (*xml);
     resetFx();
-    for (const auto& child : state)
-        if (auto* p = apvts.getParameter (child.getProperty ("id").toString()))
-            p->setValueNotifyingHost (p->convertTo0to1 ((float) child.getProperty ("value")));
+    setValue ("wobble", 0.0f);
+    applyState (state);
     userName = name;
     return true;
 }
@@ -149,7 +203,7 @@ void BobBass::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer& 
 
     bob::Params p;
     auto* values = reinterpret_cast<float*> (&p);
-    for (int i = 0; i < 20; ++i) values[i] = raw[(size_t) i]->load();
+    for (int i = 0; i < 21; ++i) values[i] = raw[(size_t) i]->load();
 
     auto* l = buffer.getWritePointer (0);
     auto* r = buffer.getWritePointer (1);
@@ -158,20 +212,24 @@ void BobBass::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer& 
     for (int i = 0; i < bob::numFx; ++i) fxValues[i] = fxRaw[(size_t) i]->load();
     if (e.kickOn < 0.5f) { p.bounce = 0.0f; e.width = 0.0f; }     // comparar con y sin
 
+    p.clickType = e.clickType;
+    if ((int) subBuffer.size() < n) subBuffer.resize ((size_t) n);
+
     int pos = 0;
     for (const auto meta : midi)
     {
         const int at = juce::jlimit (pos, n, meta.samplePosition);
-        engine.render (l + pos, r + pos, at - pos, p);
+        engine.render (l + pos, r + pos, subBuffer.data() + pos, at - pos, p);
         pos = at;
         const auto m = meta.getMessage();
         if (m.isNoteOn())       { engine.noteOn (m.getNoteNumber(), m.getFloatVelocity()); lastNote = m.getNoteNumber(); }
         else if (m.isNoteOff()) engine.noteOff (m.getNoteNumber());
         else if (m.isAllNotesOff() || m.isAllSoundOff()) engine.allOff();
     }
-    engine.render (l + pos, r + pos, n - pos, p);
+    engine.render (l + pos, r + pos, subBuffer.data() + pos, n - pos, p);
 
     fx.process (l, r, n, e);
+    master.process (l, r, subBuffer.data(), n, p.hp, p.lp);
     const float gain = juce::Decibels::decibelsToGain (gainDb->load());
     buffer.applyGainRamp (0, n, lastGain, gain);      // sin chasquidos al moverla
     lastGain = gain;
@@ -199,6 +257,7 @@ void BobBass::setStateInformation (const void* data, int size)
         zoom = juce::jlimit (50, 100, (int) state.getProperty ("zoom", 100));
         userName = state.getProperty ("user", "").toString();
         apvts.replaceState (state);
+        applyState (state);
     }
 }
 
@@ -370,7 +429,7 @@ void bubbleText (juce::Graphics& g, const juce::String& text, float x, float bas
         g.setColour (colour);
         g.strokePath (p, round (height * 0.17f));
         const auto box = p.getBounds();
-        g.setGradientFill (juce::ColourGradient (colour.brighter (0.8f), 0, box.getY(), colour, 0, box.getBottom(), false));
+        g.setGradientFill (juce::ColourGradient (colour.brighter (0.3f), 0, box.getY(), colour, 0, box.getBottom(), false));
         g.fillPath (p);
         g.setColour (juce::Colours::white.withAlpha (0.95f));
         g.fillEllipse (box.getX() + 0.5f, box.getY() + 0.5f, height * 0.13f, height * 0.09f);
@@ -382,6 +441,69 @@ void bubbleText (juce::Graphics& g, const juce::String& text, float x, float bas
     g.fillEllipse (at + 1, baseY + height * 0.18f, 3, 3);
     g.setColour (juce::Colours::white);
     g.fillEllipse (at + 3, baseY - height * 0.37f, 1.8f, 1.8f);
+}
+
+// Letras negras con borde blanco
+void outlined (juce::Graphics& g, const juce::String& text, juce::Rectangle<float> r, float height, juce::Justification just)
+{
+    juce::GlyphArrangement glyphs;
+    glyphs.addFittedText (din (height), text, r.getX(), r.getY(), r.getWidth(), r.getHeight(), just, 1);
+    juce::Path p;
+    glyphs.createPath (p);
+    g.setColour (juce::Colours::white);
+    g.strokePath (p, juce::PathStrokeType (height * 0.24f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+    g.setColour (juce::Colour (0xff0b0b0f));
+    g.fillPath (p);
+    g.strokePath (p, juce::PathStrokeType (height * 0.035f));
+}
+
+// un color por genero: CITY POP azul, J-POP amarillo, POP verde, EDM celeste, HOUSE naranja,
+// RNB rosado, DUBSTEP morado, DNB rojo, NEUROFUNK plata, JUNGLE marron, MIO lima
+const juce::uint32 genreColours[] = { 0xff2f7bff, 0xffffd000, 0xff22d64a, 0xff00d5ff, 0xffff7a00, 0xffff4fa8,
+                                      0xff9b45ff, 0xffff2626, 0xffd5dbe8, 0xffb5712c, 0xffb6f000 };
+// Un robotito distinto por genero: blanco con delineado negro; naranja = favorito
+void genreBot (juce::Graphics& g, float cx, float cy, int kind, bool favourite)
+{
+    const juce::Colour body (favourite ? 0xffff8a1f : 0xffffffff), line (0xff0b0b0f);
+    auto shape = [&] (const juce::Path& p)
+    {
+        g.setColour (body); g.fillPath (p);
+        g.setColour (line); g.strokePath (p, juce::PathStrokeType (2.0f, juce::PathStrokeType::curved));
+    };
+    auto box = [&] (float x, float y, float w, float h, float corner) { juce::Path p; p.addRoundedRectangle (x, y, w, h, corner); shape (p); };
+    auto oval = [&] (float x, float y, float w, float h) { juce::Path p; p.addEllipse (x, y, w, h); shape (p); };
+    auto stick = [&] (float x1, float y1, float x2, float y2)
+    {
+        g.setColour (line); g.drawLine (x1, y1, x2, y2, 5.0f);
+        g.setColour (body); g.drawLine (x1, y1, x2, y2, 2.0f);
+    };
+    auto dot = [&] (float x, float y, float w, float h, juce::Colour c) { g.setColour (c); g.fillEllipse (x, y, w, h); };
+
+    // accesorios detras de la cabeza
+    if (kind == 1) for (float s : { -1.0f, 1.0f })                      // orejas de gato
+    {
+        juce::Path ear; ear.addTriangle (cx + s * 14, cy - 3, cx + s * 12, cy - 18, cx + s * 3, cy - 9);
+        shape (ear);
+    }
+    if (kind == 7 || kind == 8) for (float s : { -1.0f, 1.0f }) stick (cx + s * 7, cy - 9, cx + s * 16, cy - 17);  // cuernos
+    if (kind == 3 || kind == 2 || kind == 10) { stick (cx, cy - 9, cx, cy - 15); oval (cx - 3.5f, cy - 19, 7, 7); }
+    if (kind == 6 || kind == 9) for (float s : { -1.0f, 0.0f, 1.0f }) stick (cx + s * 7, cy - 9, cx + s * 10, cy - 17);  // pelos
+    box (cx - 8, cy + 11, 16, 7, 2);                                     // cuello
+    box (cx - 14, cy - 11, 28, 23, kind == 6 || kind == 8 ? 2.0f : kind == 4 || kind == 5 ? 11.0f : 7.0f);
+    if (kind == 0)                                                       // lentes de sol
+    {
+        g.setColour (line); g.fillRoundedRectangle (cx - 12, cy - 5, 11, 7, 3); g.fillRoundedRectangle (cx + 1, cy - 5, 11, 7, 3);
+        g.drawLine (cx - 2, cy - 3, cx + 2, cy - 3, 2.0f);
+    }
+    else if (kind == 8 || kind == 9) { dot (cx - 7, cy - 7, 14, 12, line); dot (cx - 3, cy - 4, 6, 6, body); }   // un ojo
+    else { dot (cx - 9, cy - 6, 7, 8, line); dot (cx + 2, cy - 6, 7, 8, line); dot (cx - 7, cy - 4, 3, 3, body); dot (cx + 4, cy - 4, 3, 3, body); }
+    g.setColour (line); g.fillRoundedRectangle (cx - 5, cy + 5, 10, kind == 3 || kind == 6 ? 5.0f : 2.5f, 1.2f);
+    if (kind == 4 || kind == 5 || kind == 2)                             // audifonos
+    {
+        juce::Path band; band.addCentredArc (cx, cy - 1, 16, 14, 0, -1.4f, 1.4f, true);
+        g.setColour (line); g.strokePath (band, juce::PathStrokeType (2.6f));
+        box (cx - 19, cy - 6, 7, 12, 3); box (cx + 12, cy - 6, 7, 12, 3);
+    }
 }
 
 class Look : public juce::LookAndFeel_V4
@@ -410,6 +532,18 @@ public:
 
     void drawButtonText (juce::Graphics& g, juce::TextButton& b, bool, bool) override
     {
+        if (b.getComponentID() == "fx")          // mismo estilo que los demas, solo mas grande
+        {
+            g.setColour (juce::Colour (t.ink));
+            g.setFont (din (32.0f));
+            thick (g, b.getButtonText(), b.getLocalBounds(), juce::Justification::centred);
+            return;
+        }
+        if (b.getComponentID() == "preset")
+        {
+            outlined (g, b.getButtonText(), b.getLocalBounds().toFloat().reduced (8, 1), 23.0f, juce::Justification::centred);
+            return;
+        }
         g.setColour (juce::Colour (t.ink));
         g.setFont (din (19.0f));
         thick (g, b.getButtonText(), b.getLocalBounds(), juce::Justification::centred);
@@ -452,12 +586,12 @@ public:
         sketchBox (g, r, 1.4f);
     }
 
-    void drawComboBox (juce::Graphics& g, int w, int h, bool, int, int, int, int, juce::ComboBox&) override
+    void drawComboBox (juce::Graphics& g, int w, int h, bool, int, int, int, int, juce::ComboBox& box) override
     {
         const auto r = juce::Rectangle<int> (w, h).toFloat().reduced (2);
         g.setColour (juce::Colour (t.panel)); g.fillRect (r);
         g.setColour (juce::Colour (t.ink));   sketchBox (g, r, 1.4f);
-        g.setColour (juce::Colour (t.accent));
+        g.setColour (box.findColour (juce::ComboBox::arrowColourId));
         const float x = (float) w - 18, y = (float) h * 0.5f;
         sketch (g, { { x - 6, y - 3 }, { x, y + 4 }, { x + 6, y - 3 } }, 2.2f);
     }
@@ -470,8 +604,8 @@ public:
         g.setColour (juce::Colour (t.ink));      sketchBox (g, r, 1.5f);
         const int v = juce::roundToInt (s.getValue());
         g.setColour (juce::Colour (0xfff6f4ee));
-        g.setFont (din (24.0f));
-        thick (g, (s.getName() == "oct" && v > 0 ? "+" : "") + juce::String (v),
+        g.setFont (din (s.getName() == "cents" ? 21.0f : 24.0f));
+        thick (g, (s.getName() == "cents" && v > 0 ? "+" : "") + juce::String (v),
                r.withTrimmedRight (12.0f), juce::Justification::centred);
         g.setColour (tintOf (s, juce::Colour (t.accent)));
         const float ax = r.getRight() - 9, cy = r.getCentreY();
@@ -611,6 +745,18 @@ private:
     float smooth = 0, kick = 0, spin = 0;
 };
 
+// Tono en cents: al arrastrar salta de semitono en semitono; con Ctrl es fino
+class TuneSlider : public juce::Slider
+{
+public:
+    double snapValue (double v, DragMode) override
+    {
+        if (getName() != "cents" || juce::ModifierKeys::currentModifiers.isCtrlDown()
+            || juce::ModifierKeys::currentModifiers.isCommandDown()) return v;
+        return 100.0 * std::round (v / 100.0);
+    }
+};
+
 class Keys : public juce::MidiKeyboardComponent
 {
 public:
@@ -726,7 +872,8 @@ public:
         knob ("voices", "UNISON", 162, 48, popupParent, true);
         knob ("hmix", "MIX", 230, 40, popupParent);
         knob ("size", "SIZE", 336, 40, popupParent);      knob ("dmix", "MIX", 424, 40, popupParent);
-        knob ("bounce", "TRANSIENT", 558, 40, popupParent);  knob ("width", "ANCHO", 668, 40, popupParent);
+        knob ("bounce", "NOISE", 524, 40, popupParent);  knob ("width", "WIDER", 668, 40, popupParent);
+        combo ("clickType", { 590, 50, 76, 28 });
         knob ("f1", "FREQ", 60, 160, popupParent);        knob ("q1", "Q", 138, 160, popupParent);
         knob ("g1", "GAIN", 216, 160, popupParent);       knob ("f2", "FREQ", 510, 160, popupParent);
         knob ("q2", "Q", 588, 160, popupParent);          knob ("g2", "GAIN", 666, 160, popupParent);
@@ -777,10 +924,10 @@ public:
             starfield (g, 776, 376, 260, (float) juce::Time::getMillisecondCounter() * 0.003f);
         auto title = [&] (int section, const char* text, float x, float y)
         {
-            bubbleText (g, text, x, y, section == 1 ? 25.0f : section == 4 ? 27.0f : 29.0f, sectionColour (section));
+            bubbleText (g, text, x, y, section == 1 ? 25.0f : section == 4 ? 23.0f : 29.0f, sectionColour (section));
         };
         title (0, "HYPER", 52, 27); title (1, "DIMENSION", 353, 27); title (2, "EQ", 52, 152);
-        title (3, "DISTORTION", 52, 277); title (4, "KICK + ANCHO", 517, 27);
+        title (3, "DISTORTION", 52, 277); title (4, "CLICK + STEREO", 517, 27);
 
         drawCritters (g);
 
@@ -799,19 +946,25 @@ public:
         {
             auto& s = shapes[(size_t) i];
             s.lit = juce::roundToInt (value (i < 3 ? "shape1" : "shape2")) == i % 3;
-            s.colour = sectionColour (2);
+            s.colour = bandColour (i < 3 ? 0 : 1);
             s.repaint();
         }
-        juce::Path curve;
-        for (int i = 0; i <= 120; ++i)
+        // cada banda con su color y la suma en azul
+        for (int line = 0; line < 3; ++line)
         {
-            const float f = 20.0f * std::pow (1000.0f, (float) i / 120.0f);
-            const float db = a.magnitudeDb (f, 48000) + b.magnitudeDb (f, 48000);
-            const float x = eqBox.getX() + 34 + (float) i / 120.0f * (eqBox.getWidth() - 68);
-            const float y = eqBox.getCentreY() - juce::jlimit (-24.0f, 24.0f, db) / 24.0f * 40.0f;
-            if (i == 0) curve.startNewSubPath (x, y); else curve.lineTo (x, y);
+            juce::Path curve;
+            for (int i = 0; i <= 120; ++i)
+            {
+                const float f = 20.0f * std::pow (1000.0f, (float) i / 120.0f);
+                const float da = a.magnitudeDb (f, 48000), db = b.magnitudeDb (f, 48000);
+                const float v = line == 0 ? da : line == 1 ? db : da + db;
+                const float x = eqBox.getX() + 34 + (float) i / 120.0f * (eqBox.getWidth() - 68);
+                const float y = eqBox.getCentreY() - juce::jlimit (-24.0f, 24.0f, v) / 24.0f * 40.0f;
+                if (i == 0) curve.startNewSubPath (x, y); else curve.lineTo (x, y);
+            }
+            g.setColour (line == 2 ? juce::Colour (0xff4aa8ff) : bandColour (line));
+            g.strokePath (curve, juce::PathStrokeType (line == 2 ? 2.8f : 1.8f));
         }
-        g.setColour (sectionColour (2)); g.strokePath (curve, juce::PathStrokeType (2.4f));
 
         // forma de la distorsion
         const juce::Rectangle<float> distBox (650, 266, 110, 92);
@@ -838,9 +991,14 @@ public:
             power[(size_t) i].getProperties().set ("tint", (juce::int64) sectionColour (i).getARGB());
         for (auto* s : sliders)
             s->getProperties().set ("tint", (juce::int64) sectionColour (sectionAt (s->getPosition())).getARGB());
+        for (auto* s : sliders)        // banda 1 verde, banda 2 roja
+            if (s->getName() == "f1" || s->getName() == "q1" || s->getName() == "g1")
+                s->getProperties().set ("tint", (juce::int64) bandColour (0).getARGB());
+            else if (s->getName() == "f2" || s->getName() == "q2" || s->getName() == "g2")
+                s->getProperties().set ("tint", (juce::int64) bandColour (1).getARGB());
         for (auto* c : combos)
         {
-            const auto colour = sectionColour (3);
+            const auto colour = sectionColour (c->getX() > 500 ? 4 : 3);
             c->setColour (juce::ComboBox::arrowColourId, colour);
         }
         for (auto* r : readouts)
@@ -1014,9 +1172,8 @@ private:
         twinkle (g, 282, 106, 6, sectionColour (1), hyper);
         planet (g, 406, 62, 8, sectionColour (2), dim);
         twinkle (g, 318, 106, 5, sectionColour (0), dim);
-        alien  (g, 638, 70, boom, sectionColour (4));
-        twinkle (g, 752, 98, 6, sectionColour (2), boom);
-        const float wide = kick ? value ("width") : 0.0f;      // flechas que se abren con ANCHO
+        alien  (g, 750, 74, boom, sectionColour (4));
+        const float wide = kick ? value ("width") : 0.0f;      // flechas que se abren con STEREO
         g.setColour (sectionColour (4));
         const float cx = 694, cy = 89, d = 10.0f + 14.0f * wide;
         if (wide > 0.01f)
@@ -1032,10 +1189,15 @@ private:
     bool isLight() const { return juce::Colour (look.t.bg).getBrightness() > 0.8f; }
     static int sectionAt (juce::Point<int> p) { return p.y >= 250 ? 3 : p.y >= 126 ? 2 : p.x >= 500 ? 4 : p.x >= 300 ? 1 : 0; }
 
+    juce::Colour bandColour (int i) const
+    {
+        return juce::Colour (i == 0 ? (isLight() ? 0xff1f8a3a : 0xff4ae06a) : (isLight() ? 0xffc62a2a : 0xffff5a5a));
+    }
+
     juce::Colour sectionColour (int i) const
     {
-        const juce::uint32 bright[5] = { 0xffffd166, 0xff8ed8c3, 0xffaab4ff, 0xfff5929c, 0xffffae70 };
-        const juce::uint32 dark[5]   = { 0xffa86400, 0xff1f6f66, 0xff4a4fa8, 0xffb23a48, 0xffa8481a };
+        const juce::uint32 bright[5] = { 0xffffd000, 0xff00d5ff, 0xff4ae06a, 0xffff2626, 0xffff7a00 };
+        const juce::uint32 dark[5]   = { 0xffc98200, 0xff007fb0, 0xff1f8a3a, 0xffc4000c, 0xffd65000 };
         return juce::Colour (isLight() ? dark[i] : bright[i]);
     }
 
@@ -1108,12 +1270,16 @@ juce::StringArray userPresetNames()
 }
 
 // Copia un preset de New Bass a la carpeta del usuario, sin pisar otro
-bool importPreset (const juce::File& file)
+juce::String importPreset (const juce::File& file)      // devuelve el genero, o vacio si no sirve
 {
     auto xml = juce::parseXML (file);
-    if (! file.hasFileExtension ("xml") || xml == nullptr || ! xml->hasTagName ("BOB")) return false;
-    if (BobBass::userFolder().createDirectory().failed()) return false;
-    return file.copyFileTo (BobBass::userFolder().getNonexistentChildFile (file.getFileNameWithoutExtension(), ".xml"));
+    if (! file.hasFileExtension ("xml") || xml == nullptr || ! xml->hasTagName ("BOB")) return {};
+    if (BobBass::userFolder().createDirectory().failed()) return {};
+    const auto target = BobBass::userFolder().getNonexistentChildFile (file.getFileNameWithoutExtension(), ".xml");
+    if (! file.copyFileTo (target)) return {};
+    const auto genre = bob::genreOfPreset (target);
+    bob::setPresetGenre (target, genre);
+    return genre;
 }
 
 class Browser : public juce::Component, private juce::ListBoxModel, public juce::FileDragAndDropTarget
@@ -1128,7 +1294,7 @@ public:
         search.onTextChange = [this] { filter(); };
         search.onEscapeKey = [this] { if (onClose) onClose(); };
         list.setModel (this);
-        list.setRowHeight (28);
+        list.setRowHeight (42);
         list.setColour (juce::ListBox::backgroundColourId, juce::Colours::transparentBlack);
         add.onClick = [this] { chooseFiles(); };
         save.onClick = [this] { if (onSaveCurrent) onSaveCurrent(); };
@@ -1150,7 +1316,16 @@ public:
         search.grabKeyboardFocus();
     }
 
-    void reload() { users = userPresetNames(); filter(); }
+    void reload()
+    {
+        users = userPresetNames();
+        userGenres.clear();
+        for (const auto& u : users)
+            userGenres.add (bob::genreOfPreset (BobBass::userFolder().getChildFile (u + ".xml")));
+        favourites = BobBass::readList ("favoritos.txt");
+        hidden = BobBass::readList ("borrados.txt");
+        filter();
+    }
 
     void applyColours()
     {
@@ -1197,11 +1372,16 @@ public:
     void import (const juce::Array<juce::File>& files)
     {
         int added = 0, other = 0;
+        juce::String last;
         for (const auto& f : files)
-            if (importPreset (f)) ++added; else ++other;
-        message = other == 0 ? "Agregados: " + juce::String (added)
+        {
+            const auto genre = importPreset (f);
+            if (genre.isEmpty()) ++other;
+            else { ++added; last = genre; }
+        }
+        message = other == 0 ? "Agregados: " + juce::String (added) + (added == 1 ? " en " + last : juce::String())
                              : "Agregados: " + juce::String (added) + ". No compatibles: " + juce::String (other)
-                               + " (Serum no se puede abrir)";
+                               + " (son de otro sintetizador)";
         search.setText ({}, false);
         reload();
         if (onChange) onChange();
@@ -1218,44 +1398,115 @@ private:
         const auto words = juce::StringArray::fromTokens (search.getText(), " ", "");
         for (int id = 0; id < bob::numPresets + users.size(); ++id)
         {
-            const auto text = nameOf (id) + (id >= bob::numPresets ? " mis presets" : "");
+            if (id < bob::numPresets && hidden.contains (nameOf (id))) continue;
+            const auto text = nameOf (id) + " " + genreOf (id) + (id >= bob::numPresets ? " mis presets" : "")
+                              + (favourites.contains (nameOf (id)) ? " favorito" : "");
             bool ok = true;
             for (const auto& w : words)
                 ok = ok && (w.isEmpty() || text.containsIgnoreCase (w));
             if (ok) rows.add (id);
         }
+        std::stable_sort (rows.begin(), rows.end(), [this] (int a, int b)    // agrupados por genero
+                          { return bob::genreIndex (genreOf (a)) < bob::genreIndex (genreOf (b)); });
         list.updateContent();
         list.repaint();
         repaint();
     }
 
+    juce::String genreOf (int id) const { return id < bob::numPresets ? juce::String (bob::presets[id].genre) : userGenres[id - bob::numPresets]; }
+
     void paintListBoxItem (int row, juce::Graphics& g, int w, int h, bool) override
     {
         if (! juce::isPositiveAndBelow (row, rows.size())) return;
         const int id = rows[row];
-        const bool mine = id >= bob::numPresets;
-        const bool current = mine ? proc.userName == nameOf (id)
-                                  : proc.userName.isEmpty() && proc.program.load() == id;
-        const juce::Colour ink (look.t.ink), accent (look.t.accent);
-        if (current) { g.setColour (accent); g.fillRect (2, 2, w - 4, h - 4); }
-        g.setColour (current ? juce::Colour (look.t.panel) : ink);
-        g.setFont (din (21.0f));
-        thick (g, nameOf (id), 14, 0, w - 160, h, juce::Justification::centredLeft);
-        g.setFont (din (15.0f));
-        g.setColour (current ? juce::Colour (look.t.panel) : accent);
-        thick (g, mine ? "MIO" : "FABRICA", w - 120, 0, 100, h, juce::Justification::centredRight);
+        const bool current = id >= bob::numPresets ? proc.userName == nameOf (id)
+                                                   : proc.userName.isEmpty() && proc.program.load() == id;
+        const juce::Colour accent (look.t.accent);
+        if (current)
+        {
+            g.setColour (accent.withAlpha (0.45f)); g.fillRoundedRectangle (2, 2, (float) w - 4, (float) h - 4, 8);
+            g.setColour (accent); g.drawRoundedRectangle (2, 2, (float) w - 4, (float) h - 4, 8, 2);
+        }
+        const int genre = bob::genreIndex (genreOf (id));
+        outlined (g, nameOf (id), { 16, 0, (float) w - 260, (float) h }, 26.0f, juce::Justification::centredLeft);
+        bubbleText (g, genreOf (id), (float) w - 212, (float) h * 0.5f, 23.0f, juce::Colour (genreColours[genre]));
+        genreBot (g, (float) w - 36, (float) h * 0.5f, genre, favourites.contains (nameOf (id)));
     }
 
-    void listBoxItemClicked (int row, const juce::MouseEvent&) override
+    void listBoxItemClicked (int row, const juce::MouseEvent& e) override
     {
         if (! juce::isPositiveAndBelow (row, rows.size())) return;
         const int id = rows[row];
+        if (e.mods.isPopupMenu()) { showMenu (id); return; }
+        if (e.x > list.getVisibleRowWidth() - 60)          // clic en el robot: favorito
+        {
+            const bool fav = ! favourites.contains (nameOf (id));
+            BobBass::setInList ("favoritos.txt", nameOf (id), fav);
+            favourites = BobBass::readList ("favoritos.txt");
+            list.repaint();
+            return;
+        }
         if (id < bob::numPresets) proc.loadFactory (id);
         else                      proc.loadUserPreset (nameOf (id));
         list.repaint();
         if (onChange) onChange();
     }
 
+    void deleteKeyPressed (int row) override
+    {
+        if (juce::isPositiveAndBelow (row, rows.size())) remove (rows[row]);
+    }
+
+    void showMenu (int id)
+    {
+        juce::PopupMenu menu;
+        menu.setLookAndFeel (&look);
+        menu.addItem (1, "Borrar preset (Delete)");
+        menu.addItem (2, "Restaurar presets de fabrica", ! hidden.isEmpty());
+        const auto name = nameOf (id);
+        if (id >= bob::numPresets)
+        {
+            juce::PopupMenu list_;
+            for (int i = 0; i < bob::numGenres; ++i)
+                list_.addItem (100 + i, bob::genres[i], true, genreOf (id) == bob::genres[i]);
+            menu.addSubMenu ("Cambiar genero", list_);
+        }
+        juce::Component::SafePointer<Browser> safe (this);
+        menu.showMenuAsync (juce::PopupMenu::Options().withParentComponent (getParentComponent()).withMousePosition(),
+                            [safe, name] (int choice)
+        {
+            if (safe == nullptr || choice == 0) return;
+            if (choice == 2) { BobBass::userFolder().getSiblingFile ("borrados.txt").deleteFile(); safe->reload(); }
+            else if (choice >= 100)
+            {
+                bob::setPresetGenre (BobBass::userFolder().getChildFile (name + ".xml"), bob::genres[choice - 100]);
+                safe->reload();
+            }
+            else
+                for (int i : safe->rows)
+                    if (safe->nameOf (i) == name) { safe->remove (i); break; }
+            if (safe->onChange) safe->onChange();
+        });
+    }
+
+public:
+    // los propios van a la papelera; los de fabrica se ocultan y se pueden restaurar
+    void remove (int id)
+    {
+        const auto name = nameOf (id);
+        if (id < bob::numPresets) BobBass::setInList ("borrados.txt", name, true);
+        else
+        {
+            const auto file = BobBass::userFolder().getChildFile (name + ".xml");
+            if (! file.moveToTrash()) file.deleteFile();
+        }
+        BobBass::setInList ("favoritos.txt", name, false);
+        message = "Borrado: " + name;
+        reload();
+        if (onChange) onChange();
+    }
+
+private:
     void chooseFiles()
     {
         chooser = std::make_unique<juce::FileChooser> ("Agregar presets de New Bass", juce::File(), "*.xml");
@@ -1270,7 +1521,7 @@ private:
     juce::ListBox list;
     juce::TextButton add { "+ AGREGAR PRESET" }, save { "GUARDAR SONIDO ACTUAL" }, close { "X" };
     std::unique_ptr<juce::FileChooser> chooser;
-    juce::StringArray users;
+    juce::StringArray users, userGenres, favourites, hidden;
     juce::Array<int> rows;
     juce::String message;
 };
@@ -1287,7 +1538,7 @@ public:
     {
         setLookAndFeel (&look);
         const char* ids[14] = { "punch", "wave", "grosor", "lp", "hp", "chorus",
-                                "sub", "attack", "decay", "sustain", "release", "unison", "oct", "gain" };
+                                "sub", "attack", "decay", "sustain", "release", "unison", "cents", "gain" };
         for (int i = 0; i < 14; ++i)
         {
             auto& s = knobs[(size_t) i];
@@ -1301,6 +1552,7 @@ public:
                 s.setSliderStyle (juce::Slider::RotaryVerticalDrag);
                 s.setMouseDragSensitivity (110);
                 s.setPopupDisplayEnabled (false, false, nullptr);
+                if (i == 12) { s.setMouseDragSensitivity (450); s.setDoubleClickReturnValue (true, 0.0); }
             }
             s.onValueChange = [this] { for (auto& r : readouts) r.refresh(); repaint(); };
             addAndMakeVisible (s);
@@ -1318,6 +1570,8 @@ public:
         }
         saveOk.onClick = [this] { nameBox.onReturnKey(); };
         addChildComponent (saveOk);
+        presets.setComponentID ("preset");
+        fxButton.setComponentID ("fx");
 
         userNames = userPresetNames();
         presets.onClick = [this] { if (browser.isVisible()) browser.setVisible (false); else openBrowser(); };
@@ -1403,11 +1657,11 @@ public:
 
     void resized() override
     {
-        prev.setBounds (206, 16, 32, 30);
-        presets.setBounds (241, 16, 276, 30);
-        nameBox.setBounds (241, 16, 190, 30);
-        saveOk.setBounds (434, 16, 83, 30);
-        next.setBounds (520, 16, 32, 30);
+        prev.setBounds (233, 16, 30, 30);
+        presets.setBounds (265, 16, 256, 30);
+        nameBox.setBounds (265, 16, 172, 30);
+        saveOk.setBounds (440, 16, 81, 30);
+        next.setBounds (523, 16, 30, 30);
         saveButton.setBounds (557, 16, 60, 30);
         themeButton.setBounds (622, 16, 86, 30);
         sizeButton.setBounds (720, 16, 62, 30);
@@ -1422,9 +1676,9 @@ public:
         for (int i = 0; i < 4; ++i)                  // ADSR
             knobs[(size_t) (7 + i)].setBounds (134 + i * 44, 358, 40, 40);
         knobs[11].setBounds (280, 288, 48, 36);      // unison
-        knobs[12].setBounds (472, 288, 48, 36);      // octava
+        knobs[12].setBounds (466, 288, 64, 36);      // cents
         knobs[13].setBounds (728, 58, 52, 52);       // gain
-        fxButton.setBounds (174, 16, 30, 30);
+        fxButton.setBounds (174, 8, 56, 45);
         fxPage.setBounds (12, 58, 776, 376);
         browser.setBounds (12, 58, 776, 376);
         readouts[0].setBounds (105, 308, 62, 22);     // punch
@@ -1507,7 +1761,7 @@ public:
         label ("SUB", 24, 108, 52, 17);
         label ("GAIN", 728, 108, 52, 17);
         label ("UNISON", 270, 325, 68, 17);
-        label ("OCT", 466, 325, 60, 17);
+        label ("CENTS", 466, 325, 64, 17);
         const char* adsr[4] = { "A", "D", "S", "R" };
         for (int i = 0; i < 4; ++i) label (adsr[i], 134 + i * 44, 397, 40, 17);
         label ("CHORUS", 487, 401, 80, 18);
@@ -1733,8 +1987,21 @@ private:
 
     void step (int d)
     {
-        const int total = bob::numPresets + userNames.size();
-        const int to = (currentIndex() + d + total) % total;
+        const auto hidden = BobBass::readList ("borrados.txt");
+        std::vector<std::pair<int, int>> order;        // {genero, preset}
+        for (int i = 0; i < bob::numPresets + userNames.size(); ++i)
+        {
+            const bool mine = i >= bob::numPresets;
+            if (! mine && hidden.contains (bob::presets[i].name) && i != currentIndex()) continue;
+            const auto genre = mine ? bob::genreOfPreset (BobBass::userFolder().getChildFile (userNames[i - bob::numPresets] + ".xml"))
+                                    : juce::String (bob::presets[i].genre);
+            order.push_back ({ bob::genreIndex (genre), i });
+        }
+        std::sort (order.begin(), order.end());
+        const int total = (int) order.size(), now = currentIndex();
+        int at = 0;
+        for (int i = 0; i < total; ++i) if (order[(size_t) i].second == now) at = i;
+        const int to = order[(size_t) ((at + d + total) % total)].second;
         if (to < bob::numPresets) proc.loadFactory (to);
         else                      proc.loadUserPreset (userNames[to - bob::numPresets]);
         showSelected();
@@ -1748,7 +2015,7 @@ private:
     FxPage fxPage;
     Browser browser;
     juce::TextButton fxButton { "FX" };
-    std::array<juce::Slider, 14> knobs;
+    std::array<TuneSlider, 14> knobs;
     std::array<std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment>, 14> attach;
     juce::TextButton presets;
     juce::TextButton prev { "<" }, next { ">" }, themeButton, sizeButton, saveButton { "SAVE" };

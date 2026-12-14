@@ -3,12 +3,13 @@
 #include <atomic>
 #include "Presets.h"
 #include "Fx.h"
+#include "Genre.h"
 
 class BobBass : public juce::AudioProcessor
 {
 public:
     BobBass();
-    void prepareToPlay (double rate, int) override { engine.prepare (rate); fx.prepare (rate); }
+    void prepareToPlay (double rate, int) override { engine.prepare (rate); fx.prepare (rate); master.prepare (rate); }
     void releaseResources() override {}
     bool isBusesLayoutSupported (const BusesLayout& l) const override
     { return l.getMainOutputChannelSet() == juce::AudioChannelSet::stereo(); }
@@ -32,6 +33,9 @@ public:
     bool saveUserPreset (const juce::String& name);
     bool loadUserPreset (const juce::String& name);
     void loadFactory (int index) { program = -1; setCurrentProgram (index); }
+    // listas guardadas en disco: favoritos y presets de fabrica borrados
+    static juce::StringArray readList (const juce::String& file);
+    static void setInList (const juce::String& file, const juce::String& name, bool in);
     juce::String userName;                      // vacio si es un preset de fabrica
 
     juce::AudioProcessorValueTreeState apvts;
@@ -41,10 +45,15 @@ public:
 
 private:
     void resetFx();
+    void applyPreset (int index);
+    void setValue (const char* id, float value);
+    void applyState (const juce::ValueTree& state);
+    bob::Master master;
+    std::vector<float> subBuffer;
     bob::Engine engine;
     bob::Fx fx;
     std::atomic<float>* gainDb = nullptr;
     float lastGain = 1.0f;
     std::array<std::atomic<float>*, bob::numFx> fxRaw {};
-    std::array<std::atomic<float>*, 20> raw {};
+    std::array<std::atomic<float>*, 21> raw {};
 };

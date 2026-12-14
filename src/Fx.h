@@ -9,7 +9,7 @@ struct FxParams     // mismo orden que la tabla fxSpecs de Plugin.cpp
     float dimOn, size, dimMix;
     float eqOn, f1, q1, g1, f2, q2, g2;
     float distOn, type, drive, distMix, fmode, ftype, ffreq, fq;
-    float width, shape1, shape2, kickOn;
+    float width, shape1, shape2, kickOn, clickType;
 };
 constexpr int numFx = (int) (sizeof (FxParams) / sizeof (float));
 
@@ -84,7 +84,7 @@ public:
     {
         sr = (float) rate;
         for (auto& b : buffer) b.assign ((size_t) (sr * 0.06f) + 4, 0.0f);
-        write = 0; lfo = 0; filter = {}; wetHp = {}; eq = {}; widthHp = {}; widthHp2 = {};
+        write = 0; lfo = 0; wideLfo = 0; filter = {}; wetHp = {}; eq = {}; widthHp = {}; widthHp2 = {};
     }
 
     void process (float* left, float* right, int n, const FxParams& p)
@@ -144,30 +144,28 @@ public:
                 io[c] += wet[c] - wetHp[(size_t) c].low (wet[c], gw);   // graves en mono
                 if (eqOn) io[c] = eq[(size_t) c][1].process (eq[(size_t) c][0].process (io[c]));
             }
-            // ANCHO para bajo: solo se abren los armonicos (desde ~250 Hz). El sub y el
-            // golpe quedan en el centro, y al sumar a mono vuelve el sonido original.
+            // STEREO para bajo: chorus solo en los armonicos (desde ~250 Hz). El sub y el
+            // golpe quedan en el centro.
             buffer[2][write] = 0.5f * (io[0] + io[1]);
             if (p.width > 0.001f)
             {
-                float side = read (buffer[2], 7.3f * ms) - 0.7f * read (buffer[2], 15.1f * ms);
+                wideLfo += 0.7f / sr; if (wideLfo >= 1.0f) wideLfo -= 1.0f;
+                const float a = read (buffer[2], (7.3f + 1.8f * std::sin (2.0f * pi * wideLfo)) * ms);
+                const float b = read (buffer[2], (15.1f + 2.6f * std::sin (2.0f * pi * (wideLfo + 0.33f))) * ms);
+                float side = a - 0.7f * b, body = 0.35f * (a + b);
                 side -= widthHp.low (side, gw * 1.7f);
                 side -= widthHp2.low (side, gw * 1.7f);
-                io[0] += side * p.width;
-                io[1] -= side * p.width;
+                body -= bodyHp.low (body, gw * 1.7f);
+                io[0] += (side + body) * p.width;
+                io[1] += (body - side) * p.width;
             }
             write = (write + 1) % buffer[0].size();
-            left[s]  = limit (io[0]);
-            right[s] = limit (io[1]);
+            left[s]  = softLimit (io[0]);
+            right[s] = softLimit (io[1]);
         }
     }
 
 private:
-    // transparente hasta 0.8; por encima redondea para no pasar de 1
-    static float limit (float x)
-    {
-        const float a = std::abs (x);
-        return a <= 0.8f ? x : std::copysign (0.8f + 0.2f * std::tanh ((a - 0.8f) * 5.0f), x);
-    }
     static float multimode (Svf& f, float x, float g, float k, int type)
     {
         const float hp = (x - (k + g) * f.a - f.b) / (1.0f + g * (g + k));
@@ -184,10 +182,10 @@ private:
         return d[i] + (d[(i + 1) % d.size()] - d[i]) * f;
     }
 
-    float sr = 44100, lfo = 0;
+    float sr = 44100, lfo = 0, wideLfo = 0;
     size_t write = 0;
     std::array<std::vector<float>, 3> buffer;
-    OnePole widthHp, widthHp2;
+    OnePole widthHp, widthHp2, bodyHp;
     std::array<Svf, 2> filter {};
     std::array<OnePole, 2> wetHp {};
     std::array<std::array<Biquad, 2>, 2> eq {};
