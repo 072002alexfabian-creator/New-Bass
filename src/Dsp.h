@@ -178,7 +178,7 @@ public:
         next = note; nextVel = velocity;
         if (choke == 0) choke = (int) (sr * 0.003f);
     }
-    float* deepOut = nullptr;          // MAS SUB: seno limpio de 27-55 Hz, sigue a la nota
+    float* deepOut = nullptr;          // MAS SUB: seno limpio de 30-60 Hz, sigue a la nota
 
     void noteOff (int note)
     {
@@ -276,8 +276,8 @@ public:
             {
                 const float base = freq * tune;
                 float r = 1.0f;
-                while (base * r >= 55.0f) r *= 0.5f;
-                while (base * r > 0.0f && base * r < 27.5f) r *= 2.0f;
+                while (base * r >= 60.0f) r *= 0.5f;
+                while (base * r > 0.0f && base * r < 30.0f) r *= 2.0f;
                 deepPhase += f * r / sr;
                 if (deepPhase >= 1.0f) deepPhase -= std::floor (deepPhase);
                 if (deepOut != nullptr) deepOut[s] = std::sin (2.0f * pi * deepPhase) * amp * vel;

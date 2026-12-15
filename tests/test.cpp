@@ -210,9 +210,9 @@ int main()
                 set ("lsub", 0.5f); const auto half = play ({ { 0, note, 1 } }, 110);
                 set ("lsub", 1.0f); const auto full = play ({ { 0, note, 1 } }, 110);
                 float peak = 0; for (float v : full) peak = juce::jmax (peak, std::abs (v));
-                std::printf ("massub preset %d nota %d: 25-55 Hz  0=%.1f  50%%=%.1f  100%%=%.1f dB  pico %.2f\n",
-                             preset, note, band (off, 25, 55), band (half, 25, 55), band (full, 25, 55), peak);
-                if (band (full, 25, 55) < band (off, 25, 55) + 2.0 || peak > 1.0f) ++bad;
+                std::printf ("massub preset %d nota %d: 28-62 Hz  0=%.1f  50%%=%.1f  100%%=%.1f dB  pico %.2f\n",
+                             preset, note, band (off, 28, 62), band (half, 28, 62), band (full, 28, 62), peak);
+                if (band (full, 28, 62) < band (off, 28, 62) + 2.0 || peak > 1.0f) ++bad;
             }
         p.loadFactory (0);
         // CUT SELF incluido: sin glide la nota vieja no vuelve; con glide si
@@ -233,6 +233,12 @@ int main()
         const auto only = play ({ { 0, 36, 1 } }, 100);
         std::printf ("solo: sub %.1f dB (con bajo %.1f)\n", band (only, 25, 80), band (with, 25, 80));
         if (band (only, 25, 80) > band (with, 25, 80) - 10) ++bad;
+        // SOLO tambien deja oir el MAS SUB
+        p.loadFactory (0);
+        set ("lsub", 0.8f);
+        const auto subOnly = play ({ { 0, 36, 1 } }, 100);
+        std::printf ("solo + mas sub: %.1f dB, 100-250 Hz %.1f\n", band (subOnly, 28, 62), band (subOnly, 100, 250));
+        if (band (subOnly, 28, 62) < 60 || band (subOnly, 100, 250) > 40) ++bad;
         p.solo = false;
         p.loadFactory (0);
     }
@@ -264,6 +270,34 @@ int main()
             if (auto* btn = dynamic_cast<juce::TextButton*> (c))
                 if (btn->getButtonText() == "CAPA") btn->onClick();
         juce::MessageManager::getInstance()->runDispatchLoopUntil (200);
+        {   // menu de CAPA: guardar, volver a Default y recuperar; la perilla muestra su porciento
+            juce::ComboBox* menu = nullptr; juce::TextButton* store = nullptr; juce::TextEditor* name = nullptr;
+            std::function<void (juce::Component*)> find = [&] (juce::Component* c)
+            {
+                if (auto* m = dynamic_cast<juce::ComboBox*> (c)) if (m->getItemText (0).startsWith ("Default")) menu = m;
+                if (auto* t = dynamic_cast<juce::TextButton*> (c)) if (t->getButtonText() == "GUARDAR") store = t;
+                for (auto* child : c->getChildren()) find (child);
+            };
+            find (e.get());
+            if (menu == nullptr || store == nullptr) ++bad;
+            else
+            {
+                auto get = [&] (const char* id) { return p.apvts.getRawParameterValue (id)->load(); };
+                auto* page = menu->getParentComponent();
+                for (auto* child : page->getChildren()) if (auto* t = dynamic_cast<juce::TextEditor*> (child)) name = t;
+                menu->setSelectedId (7, juce::sendNotificationSync);
+                const float sub = get ("lsub");
+                store->onClick();
+                name->setText ("Mi retumbo");
+                store->onClick();
+                menu->setSelectedId (1, juce::sendNotificationSync);
+                const float zero = get ("lsub");
+                menu->setSelectedId (100, juce::sendNotificationSync);
+                std::printf ("capas: fuerte %.2f  default %.2f  guardado %.2f\n", sub, zero, get ("lsub"));
+                if (sub < 0.85f || zero != 0.0f || std::abs (get ("lsub") - sub) > 0.01f) ++bad;
+                juce::MessageManager::getInstance()->runDispatchLoopUntil (300);
+            }
+        }
         juce::File f ("/tmp/bob_capa_cero.png"); f.deleteFile();
         juce::FileOutputStream out (f);
         juce::PNGImageFormat().writeImageToStream (e->createComponentSnapshot (e->getLocalBounds()), out);

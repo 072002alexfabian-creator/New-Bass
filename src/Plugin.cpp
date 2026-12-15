@@ -414,17 +414,33 @@ void BobBass::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer& 
         float deepTarget = layerRaw[5]->load();
         if (p.hp > 25.0f) deepTarget /= 1.0f + std::pow (p.hp / 40.0f, 4.0f);     // el HP tambien lo cierra
         const float baseTarget = solo.load() ? 0.0f : 1.0f;
-        const float smooth = (float) (1.0 - std::exp (-1.0 / (0.01 * juce::jmax (8000.0, getSampleRate()))));
+        const double rate = juce::jmax (8000.0, getSampleRate());
+        const float smooth = (float) (1.0 - std::exp (-1.0 / (0.01 * rate)));
+        const float g = (float) std::tan (juce::MathConstants<double>::pi * 200.0 / rate), damp = 1.25f;
+        const float a1 = 1.0f / (1.0f + g * (g + damp)), a2 = g * a1, a3 = g * a2;
+        const float low = (float) (1.0 - std::exp (-juce::MathConstants<double>::twoPi * 80.0 / rate));
         if (deepTarget > 0 || deepNow > 1.0e-5f || baseTarget < 1.0f || baseNow < 0.9999f)
+        {
+            float* out[2] = { l, r };
             for (int i = 0; i < n; ++i)
             {
                 deepNow += (deepTarget - deepNow) * smooth;
                 baseNow += (baseTarget - baseNow) * smooth;
-                const float add = deepBuffer[(size_t) i] * deepNow * 0.6f, room = 1.0f - 0.3f * deepNow;
-                l[i] = (l[i] * room + add) * baseNow;
-                r[i] = (r[i] * room + add) * baseNow;
+                const float sub = deepBuffer[(size_t) i] * deepNow * 0.65f;       // no depende de SOLO
+                for (int c = 0; c < 2; ++c)
+                {
+                    const float x = out[c][i], v3 = x - mudLow[c];
+                    const float v1 = a1 * mudBand[c] + a2 * v3, v2 = mudLow[c] + a2 * mudBand[c] + a3 * v3;
+                    mudBand[c] = 2.0f * v1 - mudBand[c];
+                    mudLow[c] = 2.0f * v2 - mudLow[c];
+                    const float clear = x - 0.4f * deepNow * damp * v1;           // menos 200 Hz: sin bola
+                    deepLows[c] += (clear - deepLows[c]) * low;                   // lo grave del bajo se respeta,
+                    const float room = clear - 0.5f * deepNow * (clear - deepLows[c]);   // baja lo de arriba
+                    out[c][i] = room * (1.0f - 0.15f * deepNow) * baseNow + sub;
+                }
             }
-        else { deepNow = 0; baseNow = 1; }
+        }
+        else { deepNow = 0; baseNow = 1; mudBand[0] = mudBand[1] = mudLow[0] = mudLow[1] = deepLows[0] = deepLows[1] = 0; }
     }
     buffer.addFrom (0, 0, layerLeft.data(), n);
     buffer.addFrom (1, 0, layerRight.data(), n);
@@ -1646,6 +1662,7 @@ public:
             s.setRotaryParameters (juce::MathConstants<float>::pi * 1.25f, juce::MathConstants<float>::pi * 2.75f, true);
             if (i == 1) { s.setComponentID ("box"); s.setMouseDragSensitivity (100); }
             s.setBounds (at[i]);
+            s.onValueChange = [this] { for (auto& r : readouts) r.refresh(); repaint(); };
             addAndMakeVisible (s);
             attach[(size_t) i] = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (p.apvts, ids[i], s);
         }
@@ -1658,12 +1675,21 @@ public:
             addAndMakeVisible (r);
         }
 
-        ideas.setTextWhenNothingSelected ("ELIGE UN SONIDO PARA EMPEZAR");
-        const char* names[6] = { "Suave y profundo", "Brillo clasico", "Ancho gigante", "Brillo arriba", "Solo mas sub", "Todo en cero" };
-        for (int i = 0; i < 6; ++i) ideas.addItem (names[i], i + 1);
-        ideas.setBounds (452, 80, 268, 30);
-        ideas.onChange = [this] { applyIdea (ideas.getSelectedId() - 1); };
+        ideas.setTextWhenNothingSelected ("ELIGE UN SONIDO");
+        fillIdeas();
+        ideas.setBounds (452, 80, 184, 30);
+        ideas.onChange = [this] { applyIdea (ideas.getSelectedId()); };
         addAndMakeVisible (ideas);
+
+        saveIdea.setBounds (642, 80, 90, 30);
+        saveIdea.setWantsKeyboardFocus (false);
+        saveIdea.onClick = [this] { if (nameBox.isVisible()) storeIdea(); else askName (true); };
+        addAndMakeVisible (saveIdea);
+        nameBox.setBounds (452, 80, 184, 30);
+        nameBox.setTextToShowWhenEmpty ("Nombre y Enter", juce::Colours::grey);
+        nameBox.onReturnKey = [this] { storeIdea(); };
+        nameBox.onEscapeKey = [this] { askName (false); };
+        addChildComponent (nameBox);
 
         for (auto* b : { &soloButton })
         {
@@ -1678,21 +1704,74 @@ public:
         colourControls();
     }
 
-    // puntos de partida: onda, octava, ancho, volumen, mas sub
-    void applyIdea (int i)
+    // los sonidos guardados de CAPA van en su propia carpeta, junto a la de presets
+    static juce::File ideasFolder() { return BobBass::presetRoot().getSiblingFile ("Capas"); }
+
+    void fillIdeas()
     {
-        if (i < 0 || i > 5) return;
-        const float v[6][5] = { { 0.0f, 1, 0.30f, 0.45f, 0.40f }, { 1.0f, 1, 0.50f, 0.45f, 0.0f }, { 1.0f, 1, 1.0f, 0.60f, 0.30f },
-                                { 0.5f, 2, 0.70f, 0.65f, 0.0f },  { 0.0f, 0, 0.0f, 0.0f, 0.70f },  { 0.0f, 0, 0.0f, 0.0f, 0.0f } };
+        ideas.clear (juce::dontSendNotification);
+        const char* names[numIdeas] = { "Default (todo en cero)", "Suave y profundo", "Brillo clasico", "Ancho gigante",
+                                        "Brillo arriba", "Sub 30-50 suave", "Sub 30-50 fuerte" };
+        for (int i = 0; i < numIdeas; ++i) ideas.addItem (names[i], i + 1);
+        files = ideasFolder().findChildFiles (juce::File::findFiles, false, "*.xml");
+        files.sort();
+        if (! files.isEmpty())
+        {
+            ideas.addSeparator();
+            ideas.addSectionHeading ("MIS SONIDOS");
+            for (int i = 0; i < files.size(); ++i) ideas.addItem (files[i].getFileNameWithoutExtension(), 100 + i);
+        }
+    }
+
+    // valores en orden: onda, octava, ancho, volumen, mas sub, encendida
+    void applyIdea (int id)
+    {
         const char* ids[6] = { "lwave", "loct", "lwidth", "lvol", "lsub", "layerOn" };
+        float v[6] = {};
+        if (id >= 1 && id <= numIdeas)
+        {
+            const float table[numIdeas][5] = { { 0, 0, 0, 0, 0 }, { 0.0f, 1, 0.30f, 0.45f, 0.40f }, { 1.0f, 1, 0.50f, 0.45f, 0.0f },
+                                               { 1.0f, 1, 1.0f, 0.60f, 0.30f }, { 0.5f, 2, 0.70f, 0.65f, 0.0f },
+                                               { 0, 0, 0, 0, 0.55f }, { 0, 0, 0, 0, 0.90f } };
+            std::copy (table[id - 1], table[id - 1] + 5, v);
+            v[5] = v[3] > 0 ? 1.0f : 0.0f;
+        }
+        else if (juce::isPositiveAndBelow (id - 100, files.size()))
+        {
+            const auto xml = juce::parseXML (files[id - 100]);
+            if (xml == nullptr) return;
+            for (int k = 0; k < 6; ++k) v[k] = (float) xml->getDoubleAttribute (ids[k]);
+        }
+        else return;
         for (int k = 0; k < 6; ++k)
         {
             auto* param = proc.apvts.getParameter (ids[k]);
-            const float value_ = k < 5 ? v[i][k] : (v[i][3] > 0 ? 1.0f : 0.0f);
             param->beginChangeGesture();
-            param->setValueNotifyingHost (param->convertTo0to1 (value_));
+            param->setValueNotifyingHost (param->convertTo0to1 (v[k]));
             param->endChangeGesture();
         }
+    }
+
+    void askName (bool on)
+    {
+        nameBox.setVisible (on);
+        ideas.setVisible (! on);
+        saveIdea.setButtonText (on ? "OK" : "GUARDAR");
+        if (on) { nameBox.clear(); nameBox.toFront (true); nameBox.grabKeyboardFocus(); }
+    }
+
+    void storeIdea()
+    {
+        const auto name = juce::File::createLegalFileName (nameBox.getText().trim());
+        askName (false);
+        if (name.isEmpty() || ideasFolder().createDirectory().failed()) return;
+        juce::XmlElement xml ("CAPA");
+        for (auto* id : { "lwave", "loct", "lwidth", "lvol", "lsub", "layerOn" })
+            xml.setAttribute (id, (double) value (id));
+        const auto file = ideasFolder().getChildFile (name + ".xml");
+        if (! xml.writeTo (file)) return;
+        fillIdeas();
+        ideas.setSelectedId (100 + files.indexOf (file), juce::dontSendNotification);
     }
 
     void setEnergy (float e) { energy = e; }
@@ -1774,12 +1853,16 @@ public:
             { &sliders[1], "OCT: qu\xc3\xa9 tan agudo toca la capa. 0 = tu misma nota, +1 = una m\xc3\xa1s aguda. Arrastra arriba o abajo." },
             { &sliders[2], "ANCHO: abre el sonido hacia los lados, como separar dos parlantes." },
             { &sliders[3], "VOLUMEN: cu\xc3\xa1nta capa se suma a tu bajo. En cero no se escucha." },
-            { &sliders[4], "M\xc3\x81S SUB: retumbo grave (30 a 55 Hz) que se siente en el pecho. Funciona aunque la capa est\xc3\xa9 apagada." },
+            { &sliders[4], "M\xc3\x81S SUB: retumbo grave (30 a 60 Hz) que se siente en el pecho. Funciona aunque la capa est\xc3\xa9 apagada." },
             { &ideas,      "PUNTOS DE PARTIDA: elige uno y despu\xc3\xa9s mueve las perillas a tu gusto." },
-            { &soloButton, "SOLO CAPA: apaga tu bajo un momento para escuchar solo la capa (necesita VOLUMEN arriba)." } };
+            { &saveIdea,   "GUARDAR: guarda como est\xc3\xa1n tus perillas. Aparece en el men\xc3\xba, en MIS SONIDOS." },
+            { &soloButton, "SOLO CAPA: apaga tu bajo un momento para escuchar solo la capa y el M\xc3\x81S SUB." } };
         juce::String tip;
         for (const auto& h : help)
             if (h.first->isMouseOver (true)) tip = juce::String::fromUTF8 (h.second);
+        const bool silent = proc.solo.load() && value ("lsub") <= 0 && (value ("lvol") <= 0 || value ("layerOn") < 0.5f);
+        if (silent)
+            tip = juce::String::fromUTF8 ("SOLO CAPA est\xc3\xa1 en silencio: enciende la capa y sube VOLUMEN, o sube M\xc3\x81S SUB.");
         g.setFont (din (19.0f));
         g.setColour (tip.isEmpty() ? colour (1) : ink);
         g.drawFittedText (tip.isEmpty() ? juce::String ("Pon el mouse sobre una perilla o boton y aqui te explico que hace.") : tip,
@@ -1864,7 +1947,11 @@ private:
     float energy = 0, travel = 0, lastTime = 0;
     juce::ToggleButton power;
     std::array<juce::Slider, 5> sliders;
+    static constexpr int numIdeas = 7;
     juce::ComboBox ideas;
+    juce::TextButton saveIdea { "GUARDAR" };
+    juce::TextEditor nameBox;
+    juce::Array<juce::File> files;
     juce::TextButton soloButton { "SOLO CAPA" };
     juce::String lastPreset;
     std::array<Readout, 3> readouts;
