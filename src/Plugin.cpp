@@ -430,6 +430,7 @@ void BobBass::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer& 
     }
     {   // MAS SUB y SOLO; el bajo conserva su volumen y el sub se suma debajo
         float deepTarget = layerRaw[6]->load() > 0.5f && ! (soloL && ! soloS) ? layerRaw[5]->load() : 0.0f;
+        deepTarget *= 1.0f + 0.3f * deepTarget;                 // la parte alta de la perilla sube un poco mas: al 100% el pico llega casi a 0 dB
         if (p.hp > 25.0f) deepTarget /= 1.0f + std::pow (p.hp / 40.0f, 4.0f);     // el HP tambien lo cierra
         const float baseTarget = (soloL || soloS) ? 0.0f : 1.0f;
         const double rate = juce::jmax (8000.0, getSampleRate());
@@ -502,7 +503,7 @@ void BobBass::setStateInformation (const void* data, int size)
         auto state = juce::ValueTree::fromXml (*xml);
         if (! state.hasType (apvts.state.getType())) return;
         program = juce::jlimit (0, bob::numPresets - 1, (int) state.getProperty ("program", 0));
-        theme = juce::jlimit (0, 5, (int) state.getProperty ("theme", 0));
+        theme = juce::jlimit (0, 7, (int) state.getProperty ("theme", 0));
         zoom = juce::jlimit (50, 100, (int) state.getProperty ("zoom", 100));
         userName = state.getProperty ("user", "").toString();
         if (userName.isEmpty())               userName = factoryId (program.load());
@@ -524,7 +525,9 @@ const Theme themes[] = {
     { "CUADROS", 0xfffaf4d0, 0xfffffbe6, 0xff2b1d12, 0xffc85a00, 0xff2f6fb0 },
     { "MARINO",  0xff0d203a, 0xff081528, 0xfffaf4d0, 0xfff6cf80, 0xffff8a70 },
     { "ROBLE",   0xffdcb98a, 0xffeed6ae, 0xff3a2210, 0xffa8501a, 0xff2f6f8f },
-    { "NOGAL",   0xff8a4c17, 0xff5e300c, 0xfffbe9c6, 0xffffc857, 0xffff8f5a } };
+    { "NOGAL",   0xff8a4c17, 0xff5e300c, 0xfffbe9c6, 0xffffc857, 0xffff8f5a },
+    { "LIMA CLARO", 0xfff0f0ea, 0xffffffff, 0xff17181a, 0xff8fbf00, 0xff17181a },
+    { "LIMA NEGRO", 0xff17181a, 0xff25272b, 0xfff0f0ea, 0xffccff00, 0xffa8d400 } };
 constexpr int numThemes = (int) (sizeof (themes) / sizeof (themes[0]));
 
 juce::Typeface::Ptr dinFace()
@@ -861,6 +864,7 @@ void magnifier (juce::Graphics& g, float cx, float cy, juce::Colour line)
 }
 
 inline bool isWood (const char* name) { const juce::String n (name); return n == "ROBLE" || n == "NOGAL"; }
+inline bool isLime (const char* name) { return juce::String (name).startsWith ("LIMA"); }
 
 // vetas de madera: lineas finas y onduladas, mas claras y mas oscuras que el fondo
 inline void woodGrain (juce::Graphics& g, float w, float h, bool dark)
@@ -898,7 +902,7 @@ public:
         if (note >= 0) return noteColour (note);
         const juce::String n (t.name);
         return juce::Colour (n == "PLOMO" ? 0xffffd22e : n == "NEGRO" ? 0xfff08aa0
-                             : n == "CUADROS" ? 0xfff29a2e : n == "ROBLE" ? 0xffc27a32 : 0xfff6cf80);
+                             : n == "CUADROS" ? 0xfff29a2e : n == "ROBLE" ? 0xffc27a32 : n.startsWith ("LIMA") ? 0xffccff00 : 0xfff6cf80);
     }
 
     juce::Typeface::Ptr getTypefaceForFont (const juce::Font&) override { return dinFace(); }
@@ -2138,7 +2142,7 @@ public:
         const bool layerOn = value ("layerOn") > 0.5f, subOn = value ("subOn") > 0.5f;
         g.fillAll (juce::Colour (look.t.bg).darker (0.15f));
         if (isWood (look.t.name)) woodGrain (g, 776.0f, 376.0f, juce::String (look.t.name) == "NOGAL");
-        else if (! isLight())
+        else if (! isLight() && ! isLime (look.t.name))
             starfield (g, 776, 376, 260, t * 3.0f);
         g.setColour (colour (5));
         sketchBox (g, { 34, 20, 706, 174 }, 2.6f);
@@ -2361,6 +2365,7 @@ private:
         // celeste, amarillo, naranja, rojo, morado, rosado
         const juce::uint32 bright[6] = { 0xff40c8ff, 0xffffd21f, 0xffff8c28, 0xffff4646, 0xffaa6eff, 0xffff69b4 };
         juce::uint32 dark[6]   = { 0xff007fb0, 0xffb98200, 0xffd65000, 0xffc4000c, 0xff6a2fc0, 0xffc4307a };
+        if (juce::String (look.t.name) == "LIMA CLARO") { dark[1] = 0xff5f7a00; dark[2] = 0xffc24a00; }
         if (juce::String (look.t.name) == "ROBLE") { dark[1] = 0xff7a4d00; dark[2] = 0xffb03a00; dark[0] = 0xff005f88; }
         return juce::Colour (isLight() ? dark[i] : bright[i]);
     }
@@ -2552,7 +2557,7 @@ public:
         {   // fondo divertido en el hueco de la lista
             juce::Graphics::ScopedSaveState clip (g);
             g.reduceClipRegion (12, 56, 752, 262);
-            if (juce::String (look.t.name) != "CUADROS" && ! isWood (look.t.name)) starfield (g, 776, 320, 120, now() * 3.0f);
+            if (juce::String (look.t.name) != "CUADROS" && ! isWood (look.t.name) && ! isLime (look.t.name)) starfield (g, 776, 320, 120, now() * 3.0f);
             const float spots[][4] = { {318,92,9,0}, {402,120,13,1}, {476,84,12,2}, {352,178,13,3}, {448,200,8,4}, {496,156,8,5},
                                        {310,250,12,1}, {394,268,14,2}, {474,262,10,0}, {330,134,6,0}, {420,70,7,5}, {430,150,6,0},
                                        {462,300,12,3}, {300,300,7,4} };
@@ -2974,7 +2979,7 @@ public:
 
         if (isWood (look.t.name)) woodGrain (g, 800.0f, 440.0f, juce::String (look.t.name) == "NOGAL");
         juce::Random grain (7);                       // textura de pizarra
-        for (int i = 0; i < (isWood (look.t.name) ? 0 : 2600); ++i)
+        for (int i = 0; i < (isWood (look.t.name) || isLime (look.t.name) ? 0 : 2600); ++i)
         {
             g.setColour ((i % 2 ? ink : juce::Colours::black).withAlpha (0.07f));
             g.fillRect (grain.nextFloat() * 800, grain.nextFloat() * 440, 1.6f, 1.6f);
@@ -3014,7 +3019,7 @@ public:
         {   // titulo con letras burbuja, un color por tema
             const juce::String name (look.t.name);
             const juce::Colour colour (name == "PLOMO" ? 0xffffd21f : name == "NEGRO" ? 0xff3ddc5a
-                                       : name == "CUADROS" ? 0xffff3b3b : name == "ROBLE" ? 0xff9a3a0c : name == "NOGAL" ? 0xffffc857 : 0xff29d3ff);
+                                       : name == "CUADROS" ? 0xffff3b3b : name == "ROBLE" ? 0xff9a3a0c : name == "NOGAL" ? 0xffffc857 : name.startsWith ("LIMA") ? 0xffccff00 : 0xff29d3ff);
             juce::Graphics::ScopedSaveState save (g);
             const float scale = juce::jmin (1.0f, 134.0f / bubbleWidth ("NEW BASS", 40.0f));
             g.addTransform (juce::AffineTransform::scale (scale, 1.0f, 27.0f, 0.0f));

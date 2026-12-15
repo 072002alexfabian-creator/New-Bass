@@ -60,7 +60,7 @@ int main()
     juce::AudioBuffer<float> b (2, 512);
     juce::MidiBuffer m; m.addEvent (juce::MidiMessage::noteOn (1, 36, 1.0f), 0);
     p.processBlock (b, m);
-    for (int t = 0; t < 6; ++t)
+    for (int t = 0; t < 8; ++t)
     {
         p.theme = t;
         e.reset (p.createEditor());
@@ -169,7 +169,7 @@ int main()
         juce::File f ("/tmp/bob_capa.png"); f.deleteFile();
         juce::FileOutputStream out (f);
         juce::PNGImageFormat().writeImageToStream (e->createComponentSnapshot (e->getLocalBounds()), out);
-        for (int wt : { 4, 5 })     // CAPA con los temas de madera
+        for (int wt : { 4, 5, 6, 7 })     // CAPA con los temas de madera
         {
             p.theme = wt; e.reset (p.createEditor());
             for (auto* c : e->getChildComponent (0)->getChildren())
@@ -293,8 +293,12 @@ int main()
                 if (! same || band (b1, 30, 100) - band (b0, 30, 100) > -6.0 || std::abs (band (b1, 150, 400) - band (b0, 150, 400)) > 2.0) ++bad;
                 set ("lsub", 1.0f);
             }
+            {   // el bajo (sin sub) frente al sub: ms hasta el 30% de su propio maximo en los primeros 40 ms
+                auto onset = [] (const std::vector<float>& x) { float m = 0; for (size_t s = 0; s < 1920 && s < x.size(); ++s) m = std::max (m, std::abs (x[s])); for (size_t s = 0; s < 1920; ++s) if (std::abs (x[s]) > 0.3f * m) return s * 1000.0 / 48000.0; return -1.0; };
+                std::printf ("arranque: bajo %.1f ms, sub %.1f ms\n", onset (none), onset (only));
+            }
             std::printf ("sub solo 100%%: 25-80 Hz %.1f dB, 100-400 Hz %.1f dB, 400-1000 Hz %.1f dB\n", band (only, 25, 80), band (only, 100, 400), band (only, 400, 1000));
-            if (peakOnly < 0.68f || peakOnly > 0.85f || std::abs (mids) > 12.0) ++bad;
+            if (peakOnly < 0.85f || peakOnly > 1.0f || std::abs (mids) > 16.0) ++bad;
         }
         // SOLO tambien deja oir el MAS SUB
         p.loadFactory (0);

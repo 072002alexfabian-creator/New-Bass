@@ -136,6 +136,7 @@ public:
     void prepare (double rate)
     {
         sr = (float) rate;
+        deepKUp = 1.0f - std::exp (-1.0f / (0.0004f * sr));
         deepK = 1.0f - std::exp (-1.0f / (0.0015f * sr));      // sub: entrada y salida de unos 1.5 ms
         delayL.assign ((size_t) (sr * 0.02f) + 4, 0.0f);
         delayR = delayL;
@@ -285,7 +286,8 @@ public:
                 if (base * r > 0.0f && base * r < deepLo && std::log (deepLo / (base * r)) > std::log (base * r * 2.0f / hiHz)) r *= 2.0f;
                 deepPhase += f * r / sr;
                 if (deepPhase >= 1.0f) deepPhase -= std::floor (deepPhase);
-                deepEnv += (amp - deepEnv) * deepK;      // entrada y salida suaves: el sub queda como seno limpio, sin clics
+                const float deepWant = stage == 1 ? std::min (1.0f, amp * 3.0f) : amp;      // al empezar la nota el sub llega a su fuerza 3 veces mas rapido: suena junto con el golpe
+                deepEnv += (deepWant - deepEnv) * (deepWant > deepEnv ? deepKUp : deepK);   // sin clics: entrada de 0.4 ms, salida de 1.5 ms
                 if (deepOut != nullptr) deepOut[s] = std::sin (2.0f * pi * deepPhase) * deepEnv * vel;
             }
             subPhase += low / sr;
@@ -329,7 +331,7 @@ public:
     }
 
 private:
-    float deepPhase = 0, nextVel = 1, deepEnv = 0, deepK = 0.004f;
+    float deepPhase = 0, nextVel = 1, deepEnv = 0, deepK = 0.004f, deepKUp = 0.05f;
     int next = -1, choke = 0;
     static float hz (int note) { return 440.0f * std::pow (2.0f, (float) (note - 69) / 12.0f); }
     float coeff (float f) const { return std::tan (pi * std::clamp (f, 10.0f, sr * 0.45f) / sr); }
