@@ -429,6 +429,7 @@ void BobBass::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer& 
         const float baseTarget = (soloL || soloS) ? 0.0f : 1.0f;
         const double rate = juce::jmax (8000.0, getSampleRate());
         const float smooth = (float) (1.0 - std::exp (-1.0 / (0.01 * rate)));
+        const float relBass = (float) std::exp (-1.0 / (0.05 * rate)), atkBass = (float) (1.0 - std::exp (-1.0 / (0.04 * rate))), relSub = (float) (1.0 - std::exp (-1.0 / (0.06 * rate))), slowAtk = (float) (1.0 - std::exp (-1.0 / (0.025 * rate)));
         if (deepTarget > 0 || deepNow > 1.0e-5f || baseTarget < 1.0f || baseNow < 0.9999f)
         {
             float* out[2] = { l, r };
@@ -436,12 +437,20 @@ void BobBass::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer& 
             {
                 deepNow += (deepTarget - deepNow) * smooth;
                 baseNow += (baseTarget - baseNow) * smooth;
-                const float sub = deepBuffer[(size_t) i] * deepNow * 1.05f;       // al 100%: sub fuerte (+3 dB mas que antes)
+                float sub = deepBuffer[(size_t) i] * deepNow * 1.05f;             // al 100%: sub fuerte
+                // el sub cede solo lo justo para que bajo + sub no lleguen al limitador: el bajo no se toca y el seno no se distorsiona
+                const float bassPeak = juce::jmax (std::abs (out[0][i]), std::abs (out[1][i])) * baseNow;
+                bassEnv = bassPeak > bassEnv ? bassEnv + (bassPeak - bassEnv) * slowAtk : bassPeak + (bassEnv - bassPeak) * relBass;
+                subEnv  = juce::jmax (std::abs (sub), subEnv * relBass);
+                const float room = juce::jmax (0.3f, 0.75f / juce::jmax (0.1f, lastGain) - bassEnv);
+                const float want = juce::jmin (1.0f, room / juce::jmax (subEnv, 1.0e-4f));
+                subScale += (want - subScale) * (want < subScale ? atkBass : relSub);
+                sub *= subScale;
                 for (int c = 0; c < 2; ++c)
                     out[c][i] = out[c][i] * baseNow + sub;
             }
         }
-        else { deepNow = 0; baseNow = 1; }
+        else { deepNow = 0; baseNow = 1; bassEnv = subEnv = 0; subScale = 1; }
     }
     buffer.addFrom (0, 0, layerLeft.data(), n);
     buffer.addFrom (1, 0, layerRight.data(), n);

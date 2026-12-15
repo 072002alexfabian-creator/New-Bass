@@ -62,7 +62,7 @@ private:
     static bool isClassic (const juce::ValueTree& state, const juce::String& id);
     bob::Layer layer;                                    // capa 3
     std::vector<float> layerLeft, layerRight, deepBuffer;
-    float deepNow = 0, baseNow = 1;
+    float deepNow = 0, baseNow = 1, bassEnv = 0, subEnv = 0, subScale = 1;
     std::atomic<float>* layerRaw[9] = {};
     bobc::Engine classicEngine;
     bobc::Fx classicFx;

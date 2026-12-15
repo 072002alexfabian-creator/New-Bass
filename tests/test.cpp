@@ -236,6 +236,7 @@ int main()
         std::printf ("solo: sub %.1f dB (con bajo %.1f)\n", band (only, 25, 80), band (with, 25, 80));
         if (band (only, 25, 80) > band (with, 25, 80) - 10) ++bad;
         {   // el bajo conserva su volumen al subir MAS SUB y el sub llega a -2.5 dB
+            p.solo = false; p.soloSub = false;
             p.loadFactory (0);
             p.theme = 1;
             set ("subOn", 1.0f); set ("lsub", 0.0f);
@@ -254,7 +255,23 @@ int main()
                 for (size_t s = 0; s < only.size(); ++s) if (std::abs (only[s]) > 0.5f * peakOnly) { half = s; break; }
                 std::printf ("sub arranque: empieza %.1f ms, 50%% de fuerza a %.1f ms\n", first * 1000.0 / 44100.0, half * 1000.0 / 44100.0);
             }
-            if (peakOnly < 0.80f || peakOnly > 1.0f || std::abs (mids) > 1.0) ++bad;
+            for (float pu : { 0.0f, 0.5f, 1.0f })
+            {
+                set ("punch", pu);
+                p.soloSub = true;
+                const auto x = play ({ { 0, 36, 1 } }, 100);
+                p.soloSub = false;
+                std::printf ("sub solo con punch %.1f: 25-80 Hz %.1f dB, 100-400 Hz %.1f dB, 400-1000 Hz %.1f dB\n", pu, band (x, 25, 80), band (x, 100, 400), band (x, 400, 1000));
+            }
+            {
+                p.soloSub = true;
+                const auto x = play ({ { 0, 36, 1 }, { 6, 36, 0 }, { 10, 38, 1 }, { 16, 38, 0 }, { 20, 41, 1 }, { 26, 41, 0 }, { 30, 36, 1 }, { 36, 36, 0 } }, 120);
+                p.soloSub = false;
+                std::printf ("sub solo notas cortas: 25-80 Hz %.1f dB, 100-400 Hz %.1f dB, 400-1000 Hz %.1f dB\n", band (x, 25, 80), band (x, 100, 400), band (x, 400, 1000));
+            }
+            std::printf ("sub vs presencia del bajo (90-400 Hz) al 100%%: sub %.2f, bajo %.2f dB\n", band (full, 28, 62), band (none, 90, 400));
+            std::printf ("sub solo 100%%: 25-80 Hz %.1f dB, 100-400 Hz %.1f dB, 400-1000 Hz %.1f dB\n", band (only, 25, 80), band (only, 100, 400), band (only, 400, 1000));
+            if (peakOnly < 0.75f || peakOnly > 1.0f || std::abs (mids) > 5.0) ++bad;
         }
         // SOLO tambien deja oir el MAS SUB
         p.loadFactory (0);

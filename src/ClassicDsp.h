@@ -99,6 +99,7 @@ public:
     void prepare (double rate)
     {
         sr = (float) rate;
+        deepK = 1.0f - std::exp (-1.0f / (0.0015f * sr));      // sub: entrada y salida de unos 1.5 ms
         delayL.assign ((size_t) (sr * 0.02f) + 4, 0.0f);
         delayR = delayL;
         reset();
@@ -110,7 +111,7 @@ public:
         freq = target = 55.0f;
         for (int i = 0; i < maxUnison; ++i) phase[(size_t) i] = 0.17f * (float) i;
         for (int i = 0; i < 4; ++i) widePhase[(size_t) i] = 0.23f + 0.19f * (float) i;
-        subPhase = 0; deepPhase = 0; subHp = {}; subHp2 = {}; noiseLo = {}; noiseHi = {}; ladder = {}; lpF = {}; hpF = {}; lows = {}; bbdL = {}; bbdR = {}; wetHpL = {}; wetHpR = {};
+        subPhase = 0; deepPhase = 0; deepEnv = 0; subHp = {}; subHp2 = {}; noiseLo = {}; noiseHi = {}; ladder = {}; lpF = {}; hpF = {}; lows = {}; bbdL = {}; bbdR = {}; wetHpL = {}; wetHpR = {};
         std::fill (delayL.begin(), delayL.end(), 0.0f);
         std::fill (delayR.begin(), delayR.end(), 0.0f);
     }
@@ -256,7 +257,8 @@ public:
                 if (base * r > 0.0f && base * r < deepLo && std::log (deepLo / (base * r)) > std::log (base * r * 2.0f / hiHz)) r *= 2.0f;
                 deepPhase += f * r / sr;
                 if (deepPhase >= 1.0f) deepPhase -= std::floor (deepPhase);
-                if (deepOut != nullptr) deepOut[s] = std::sin (2.0f * pi * deepPhase) * amp * vel;
+                deepEnv += (amp - deepEnv) * deepK;      // entrada y salida suaves: el sub queda como seno limpio, sin clics
+                if (deepOut != nullptr) deepOut[s] = std::sin (2.0f * pi * deepPhase) * deepEnv * vel;
             }
             subPhase += f * (freq * octave * 0.5f < 32.0f ? 1.0f : 0.5f) / sr;
             if (subPhase >= 1.0f) subPhase -= 1.0f;
@@ -299,7 +301,7 @@ public:
     }
 
 private:
-    float deepPhase = 0, nextVel = 1;
+    float deepPhase = 0, nextVel = 1, deepEnv = 0, deepK = 0.004f;
     int next = -1, choke = 0;
     static float hz (int note) { return 440.0f * std::pow (2.0f, (float) (note - 69) / 12.0f); }
     float coeff (float f) const { return std::tan (pi * std::clamp (f, 10.0f, sr * 0.45f) / sr); }
