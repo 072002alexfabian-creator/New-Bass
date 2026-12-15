@@ -49,7 +49,7 @@ public:
     juce::AudioProcessorValueTreeState apvts;
     juce::MidiKeyboardState keys;
     std::atomic<float> level { 0 };
-    std::atomic<bool> solo { false };   // solo = escuchar solo la capa
+    std::atomic<bool> solo { false }, soloSub { false };   // escuchar solo la capa / solo el sub
     std::atomic<int> program { 0 }, lastNote { -1 }, theme { 0 }, zoom { 100 };
 
 private:
@@ -64,7 +64,7 @@ private:
     std::vector<float> layerLeft, layerRight, deepBuffer;
     float deepNow = 0, baseNow = 1;
     float mudBand[2] = {}, mudLow[2] = {}, deepLows[2] = {};          // filtro que despeja 200 Hz al usar MAS SUB
-    std::atomic<float>* layerRaw[6] = {};
+    std::atomic<float>* layerRaw[9] = {};
     bobc::Engine classicEngine;
     bobc::Fx classicFx;
     std::atomic<float>* classicMode = nullptr;

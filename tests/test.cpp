@@ -206,6 +206,7 @@ int main()
             for (int note : { 24, 31, 36, 43, 48 })
             {
                 p.loadFactory (preset);
+                set ("subOn", 1.0f);
                 const auto off = play ({ { 0, note, 1 } }, 110);
                 set ("lsub", 0.5f); const auto half = play ({ { 0, note, 1 } }, 110);
                 set ("lsub", 1.0f); const auto full = play ({ { 0, note, 1 } }, 110);
@@ -235,11 +236,12 @@ int main()
         if (band (only, 25, 80) > band (with, 25, 80) - 10) ++bad;
         // SOLO tambien deja oir el MAS SUB
         p.loadFactory (0);
-        set ("lsub", 0.8f);
+        set ("lsub", 0.8f); set ("subOn", 1.0f);
+        p.solo = false; p.soloSub = true;
         const auto subOnly = play ({ { 0, 36, 1 } }, 100);
         std::printf ("solo + mas sub: %.1f dB, 100-250 Hz %.1f\n", band (subOnly, 28, 62), band (subOnly, 100, 250));
         if (band (subOnly, 28, 62) < 60 || band (subOnly, 100, 250) > 40) ++bad;
-        p.solo = false;
+        p.solo = false; p.soloSub = false;
         p.loadFactory (0);
     }
     {   // perillas de CAPA en cero: prender la capa no cambia nada

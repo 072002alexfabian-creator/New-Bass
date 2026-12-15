@@ -35,6 +35,7 @@ struct Layer
     {
         remove (note);
         if (held == (int) stack.size()) remove (stack[0]);
+        if (env < 0.01f) { const double start[4] = { 0.0, 0.5, 0.25, 0.75 }; for (int i = 0; i < 4; ++i) phase[(size_t) i] = start[i]; }   // arranque parejo
         const bool legato = held > 0;
         stack[(size_t) held++] = note;
         target = hz (note);
@@ -62,7 +63,7 @@ struct Layer
     {
         if (c.volume <= 0 && gain < 1.0e-5f)
         {
-            gain = 0; env = 0; choke = 0;
+            gain = 0; env = 0; choke = 0; waveNow = c.wave; widthNow = c.width;
             if (next >= 0) { const int note = next; next = -1; noteOn (note, nextVel); }
             return;
         }
@@ -73,7 +74,7 @@ struct Layer
         const double octave = std::pow (2.0, c.octave);
         double ratio[4];                                   // voces 0 y 1 a la izquierda, 2 y 3 a la derecha
         const double cents[4] = { -4.0, 9.0, 4.0, -9.0 };
-        for (int i = 0; i < 4; ++i) ratio[i] = std::pow (2.0, cents[i] * c.width / 1200.0);
+        const float knob = coef (0.015f);                  // ONDA y ANCHO cambian suave, sin chasquidos
 
         for (int s = 0; s < n; ++s)
         {
@@ -86,6 +87,9 @@ struct Layer
                 if (--choke == 0 && next >= 0) { const int note = next; next = -1; stage = 0; noteOn (note, nextVel); }
             }
             gain = c.volume + (gain - c.volume) * smooth;
+            waveNow = c.wave + (waveNow - c.wave) * knob;
+            widthNow = c.width + (widthNow - c.width) * knob;
+            for (int i = 0; i < 4; ++i) ratio[i] = std::exp2 (cents[i] * widthNow / 1200.0);
             freq = target + (freq - target) * slide;
 
             float v[4];
@@ -94,12 +98,12 @@ struct Layer
                 const double dt = std::min (0.45, freq * octave * ratio[i] / rate);
                 auto& p = phase[(size_t) i];
                 p += dt; if (p >= 1.0) p -= 1.0;
-                v[i] = layerShape (p, c.wave, dt);
+                v[i] = layerShape (p, waveNow, dt);
             }
             // sin ancho los dos lados son identicos
             const float middle = (v[0] + v[1] + v[2] + v[3]) * 0.25f;
-            float side[2] = { middle + ((v[0] + v[1]) * 0.5f - middle) * c.width,
-                              middle + ((v[2] + v[3]) * 0.5f - middle) * c.width };
+            float side[2] = { middle + ((v[0] + v[1]) * 0.5f - middle) * widthNow,
+                              middle + ((v[2] + v[3]) * 0.5f - middle) * widthNow };
             for (int ch = 0; ch < 2; ++ch)
             {
                 float x = side[ch];
@@ -128,7 +132,7 @@ private:
     std::array<float, 2> low {}, high1 {}, high2 {};
     std::array<int, 16> stack {};
     int held = 0, stage = 0;
-    float env = 0, gain = 0, vel = 1, nextVel = 1;
+    float env = 0, gain = 0, vel = 1, nextVel = 1, waveNow = 0, widthNow = 0;
     int next = -1, choke = 0;
 };
 }

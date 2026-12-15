@@ -47,9 +47,9 @@ inline const Preset presets[] = {
  {"Reese - Abismo",        "DNB",     {0,0,.30f, 4000,20,.15f, 3, 35, .80f, 700,.25f,0.5f,.90f,.90f,.25f,.10f}, {0,0,0,0, 0,0,0, 0}},
 
  // con capa 3 (onda, octava, ancho, volumen): graves abajo, cuerpo al centro, brillo arriba y a los lados
- {"Deep - Catedral",       "HOUSE",   {0,0,.20f, 5000,20,.45f, 1,  0, .70f, 700,.12f,0.8f,.60f,.85f,.30f,0}, {0,.25f,.18f,0, .60f,3,1, 0}, {0.90f,1,0.90f,0.65f,-5}},
- {"Reese - Nave Nodriza",  "DNB",     {0,0,.55f, 6000,20,.30f, 4, 22, .70f,1100,.25f,0.8f,.80f,.90f,.20f,.04f}, {.20f,0,.25f,0, .60f,3,2, 0}, {1.0f,1,1.0f,0.65f,-5}},
- {"Pluck - Cometa",        "EDM",     {0,0,.45f, 7000,20,.20f, 1,  0, .60f, 450,.30f,3.0f,.30f,.00f,.20f,0}, {0,.30f,0,0, .50f,3,3, 0}, {0.90f,2,0.80f,0.95f,-3}},
+ {"Deep - Catedral",       "HOUSE",   {0,0,.20f, 5000,20,.45f, 1,  0, .70f, 700,.12f,0.8f,.60f,.85f,.30f,0}, {0,.25f,.18f,0, .60f,3,1, 0}, {0.90f,1,0.90f,0.85f,-7,0.45f}},
+ {"Reese - Nave Nodriza",  "DNB",     {0,0,.55f, 6000,20,.30f, 4, 22, .70f,1100,.25f,0.8f,.80f,.90f,.20f,.04f}, {.20f,0,.25f,0, .60f,3,2, 0}, {1.0f,1,1.0f,0.85f,-8,0.40f}},
+ {"Pluck - Cometa",        "EDM",     {0,0,.45f, 7000,20,.20f, 1,  0, .60f, 450,.30f,3.0f,.30f,.00f,.20f,0}, {0,.30f,0,0, .50f,3,3, 0}, {0.90f,2,0.80f,0.95f,-3,0.0f}},
 };
 constexpr int numPresets = (int) (sizeof (presets) / sizeof (presets[0]));
 }
