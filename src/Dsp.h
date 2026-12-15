@@ -166,7 +166,7 @@ public:
         {
             freq = target;
             stage = 1; fenv = penv = click = 1.0f;
-            if (amp < 0.01f) { subPhase = 0; deepPhase = 0; }     // el sub arranca siempre igual
+            if (amp < 0.01f) { subPhase = 0; deepPhase = 0.25f; }     // el sub arranca siempre igual
         }
     }
 

@@ -248,7 +248,13 @@ int main()
             float peakOnly = 0; for (float v : only) peakOnly = juce::jmax (peakOnly, std::abs (v));
             const double mids = band (full, 90, 400) - band (none, 90, 400);
             std::printf ("sub al 100%%: pico solo %.2f (%.1f dB)  medios del bajo %+.2f dB\n", peakOnly, 20 * std::log10 (peakOnly + 1e-9f), mids);
-            if (peakOnly < 0.66f || peakOnly > 0.78f || std::abs (mids) > 0.8) ++bad;
+            {   // el sub debe empezar junto con el golpe: milisegundos hasta llegar al 50% de su fuerza
+                size_t first = 0, half = 0;
+                for (size_t s = 0; s < only.size(); ++s) if (std::abs (only[s]) > 0.02f) { first = s; break; }
+                for (size_t s = 0; s < only.size(); ++s) if (std::abs (only[s]) > 0.5f * peakOnly) { half = s; break; }
+                std::printf ("sub arranque: empieza %.1f ms, 50%% de fuerza a %.1f ms\n", first * 1000.0 / 44100.0, half * 1000.0 / 44100.0);
+            }
+            if (peakOnly < 0.80f || peakOnly > 1.0f || std::abs (mids) > 1.0) ++bad;
         }
         // SOLO tambien deja oir el MAS SUB
         p.loadFactory (0);

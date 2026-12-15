@@ -436,7 +436,7 @@ void BobBass::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer& 
             {
                 deepNow += (deepTarget - deepNow) * smooth;
                 baseNow += (baseTarget - baseNow) * smooth;
-                const float sub = deepBuffer[(size_t) i] * deepNow * 0.75f;       // al 100%: tono de -2.5 dB
+                const float sub = deepBuffer[(size_t) i] * deepNow * 1.05f;       // al 100%: sub fuerte (+3 dB mas que antes)
                 for (int c = 0; c < 2; ++c)
                     out[c][i] = out[c][i] * baseNow + sub;
             }
@@ -1015,6 +1015,12 @@ public:
         {
             const float f = (float) i / 40.0f, a = start + f * (end - start);
             const bool major = i % (numbers ? 4 : 8) == 0;
+            if (f <= pos + 0.001f)
+            {
+                g.setColour (accent.withAlpha (0.3f));      // marca encendida con brillo
+                g.drawLine ({ c.getPointOnCircumference (tickR - (major ? R * 0.09f : R * 0.04f), a),
+                              c.getPointOnCircumference (tickR + R * 0.04f, a) }, major ? 5.0f : 3.2f);
+            }
             g.setColour (f <= pos + 0.001f ? accent : ink.withAlpha (0.55f));
             g.drawLine ({ c.getPointOnCircumference (tickR - (major ? R * 0.09f : R * 0.04f), a),
                           c.getPointOnCircumference (tickR + R * 0.04f, a) }, major ? 2.4f : 1.2f);
@@ -1030,6 +1036,13 @@ public:
             }
         }
         const float k = R * (numbers ? 0.55f : 0.68f);
+        {   // neon: aureola del color de la perilla, crece al subirla
+            const float strength = 0.16f + 0.5f * pos;
+            juce::ColourGradient halo (accent.withAlpha (strength), c.x, c.y, accent.withAlpha (0.0f), c.x + R * 1.12f, c.y, true);
+            halo.addColour (0.55, accent.withAlpha (strength * 0.75f));
+            g.setGradientFill (halo);
+            g.fillEllipse (c.x - R * 1.12f, c.y - R * 1.12f, R * 2.24f, R * 2.24f);
+        }
         g.setColour (juce::Colours::black.withAlpha (0.45f));
         g.fillEllipse (c.x - k * 1.04f, c.y - k * 0.9f, 2.08f * k, 2.08f * k);
         g.setGradientFill (juce::ColourGradient (juce::Colour (0xff6a6a70), c.x - k * 0.6f, c.y - k,
@@ -1041,7 +1054,10 @@ public:
         g.setColour (juce::Colours::white.withAlpha (0.22f));      // brillo
         g.fillEllipse (c.x - k * 0.55f, c.y - k * 0.7f, k * 0.7f, k * 0.32f);
         const float a = start + pos * (end - start);
-        g.setColour (juce::Colour (0xfff5eccb));
+        g.setColour (accent.withAlpha (0.45f));      // brillo de la rayita
+        g.drawLine ({ c.getPointOnCircumference (k * 0.2f, a), c.getPointOnCircumference (k * 0.95f, a) },
+                    juce::jmax (5.0f, R * 0.12f));
+        g.setColour (juce::Colour (0xfff5eccb).interpolatedWith (accent, 0.35f));
         g.drawLine ({ c.getPointOnCircumference (k * 0.2f, a), c.getPointOnCircumference (k * 0.95f, a) },
                     juce::jmax (2.2f, R * 0.055f));
         g.setColour (ink.withAlpha (0.8f));
@@ -1792,7 +1808,7 @@ public:
         powerSubAttach = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (p.apvts, "subOn", powerSub);
         const char* ids[5] = { "lwave", "loct", "lwidth", "lvol", "lsub" };
         const juce::Rectangle<int> at[5] = { { 296, 62, 68, 68 }, { 400, 76, 60, 46 }, { 506, 62, 68, 68 },
-                                             { 616, 62, 68, 68 }, { 124, 252, 46, 46 } };
+                                             { 616, 62, 68, 68 }, { 116, 244, 62, 62 } };
         for (int i = 0; i < 5; ++i)
         {
             auto& s = sliders[(size_t) i];
@@ -2123,16 +2139,16 @@ public:
             const float amount = value ("lsub");
             const juce::Point<float> c (147.0f, 275.0f);
             const float glow = (subOn ? 1.0f : 0.35f) * (0.18f + 0.5f * amount + 0.25f * energy);
-            juce::ColourGradient halo (colour (4).withAlpha (glow), c.x, c.y, colour (4).withAlpha (0.0f), c.x + 32, c.y, true);
+            juce::ColourGradient halo (colour (4).withAlpha (glow), c.x, c.y, colour (4).withAlpha (0.0f), c.x + 44, c.y, true);
             g.setGradientFill (halo);
-            g.fillEllipse (c.x - 32, c.y - 32, 64, 64);
+            g.fillEllipse (c.x - 44, c.y - 44, 88, 88);
         }
         g.setFont (din (18.0f));
         g.setColour (colour (4).withAlpha (subOn ? 1.0f : 0.55f));
-        thick (g, juce::String::fromUTF8 ("M\xc3\x81S SUB"), juce::Rectangle<int> (180, 250, 120, 22), juce::Justification::centredLeft);
-        g.setFont (din (24.0f));
+        thick (g, juce::String::fromUTF8 ("M\xc3\x81S SUB"), juce::Rectangle<int> (186, 250, 118, 22), juce::Justification::centredLeft);
+        g.setFont (din (26.0f));
         g.setColour (ink.withAlpha (subOn ? 1.0f : 0.55f));
-        thick (g, juce::String (juce::roundToInt (value ("lsub") * 100.0f)) + "%", juce::Rectangle<int> (180, 272, 120, 28), juce::Justification::centredLeft);
+        thick (g, juce::String (juce::roundToInt (value ("lsub") * 100.0f)) + "%", juce::Rectangle<int> (186, 272, 118, 30), juce::Justification::centredLeft);
         g.setFont (din (22.0f));
         g.setColour (colour (1).withAlpha (subOn ? 1.0f : 0.5f));
         thick (g, "RANGO", juce::Rectangle<int> (306, 250, 80, 24), juce::Justification::centredLeft);
