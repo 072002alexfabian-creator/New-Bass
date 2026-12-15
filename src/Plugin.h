@@ -49,6 +49,7 @@ public:
     juce::AudioProcessorValueTreeState apvts;
     juce::MidiKeyboardState keys;
     std::atomic<float> level { 0 };
+    std::atomic<bool> solo { false };   // solo = escuchar solo la capa
     std::atomic<int> program { 0 }, lastNote { -1 }, theme { 0 }, zoom { 100 };
 
 private:
@@ -60,8 +61,9 @@ private:
     // los presets creados antes del sonido nuevo suenan con el motor de entonces
     static bool isClassic (const juce::ValueTree& state, const juce::String& id);
     bob::Layer layer;                                    // capa 3
-    std::vector<float> layerLeft, layerRight;
-    std::atomic<float>* layerRaw[5] = {};
+    std::vector<float> layerLeft, layerRight, deepBuffer;
+    float deepNow = 0, baseNow = 1;
+    std::atomic<float>* layerRaw[6] = {};
     bobc::Engine classicEngine;
     bobc::Fx classicFx;
     std::atomic<float>* classicMode = nullptr;

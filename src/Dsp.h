@@ -147,7 +147,7 @@ public:
         freq = target = 55.0f;
         for (int i = 0; i < maxUnison; ++i) phase[(size_t) i] = 0.17f * (float) i;
         for (int i = 0; i < 4; ++i) widePhase[(size_t) i] = 0.23f + 0.19f * (float) i;
-        subPhase = 0; wobPhase = 0; noiseLo = {}; noiseHi = {}; ladder = {}; ladder2 = {}; lows = {}; bbdL = {}; bbdR = {}; wetHpL = {}; wetHpR = {};
+        subPhase = 0; deepPhase = 0; wobPhase = 0; noiseLo = {}; noiseHi = {}; ladder = {}; ladder2 = {}; lows = {}; bbdL = {}; bbdR = {}; wetHpL = {}; wetHpR = {};
         std::fill (delayL.begin(), delayL.end(), 0.0f);
         std::fill (delayR.begin(), delayR.end(), 0.0f);
     }
@@ -166,18 +166,29 @@ public:
         {
             freq = target;
             stage = 1; fenv = penv = click = 1.0f;
-            if (amp < 0.01f) subPhase = 0;     // el sub arranca siempre igual
+            if (amp < 0.01f) subPhase = 0; deepPhase = 0;     // el sub arranca siempre igual
         }
     }
 
+    // CUT SELF: la nota nueva corta a la anterior (3 ms para que no haga clic)
+    void cut (int note, float velocity)
+    {
+        held = 0;
+        if (amp < 0.01f) { next = -1; choke = 0; noteOn (note, velocity); return; }
+        next = note; nextVel = velocity;
+        if (choke == 0) choke = (int) (sr * 0.003f);
+    }
+    float* deepOut = nullptr;          // MAS SUB: seno limpio de 27-55 Hz, sigue a la nota
+
     void noteOff (int note)
     {
+        if (note == next) { next = -1; gate = false; stage = 0; }
         remove (note);
         if (held > 0) target = hz (stack[(size_t) held - 1]);
         else { gate = false; stage = 0; }
     }
 
-    void allOff() { held = 0; gate = false; stage = 0; }
+    void allOff() { held = 0; gate = false; stage = 0; next = -1; choke = 0; }
 
     void render (float* left, float* right, float* subOut, int n, const Params& p)
     {
@@ -218,6 +229,11 @@ public:
             if (stage == 1)      { amp += (1.05f - amp) * aUp; if (amp >= 1.0f) stage = 2; }
             else if (stage == 2) amp += (p.sustain - amp) * aDec;
             else                 amp += (0.0f - amp) * aRel;
+            if (choke > 0)
+            {
+                amp *= 0.96f;
+                if (--choke == 0 && next >= 0) { const int note = next; next = -1; noteOn (note, nextVel); }
+            }
 
             // TRANSIENT, parte 1: caida de tono muy corta, el "cuerpo" del kick
             float semis = 0, tick = 0;
@@ -257,6 +273,15 @@ public:
             float low = f;
             while (low >= 62.0f) low *= 0.5f;
             while (low > 1.0f && low < 31.0f) low *= 2.0f;
+            {
+                const float base = freq * tune;
+                float r = 1.0f;
+                while (base * r >= 55.0f) r *= 0.5f;
+                while (base * r > 0.0f && base * r < 27.5f) r *= 2.0f;
+                deepPhase += f * r / sr;
+                if (deepPhase >= 1.0f) deepPhase -= std::floor (deepPhase);
+                if (deepOut != nullptr) deepOut[s] = std::sin (2.0f * pi * deepPhase) * amp * vel;
+            }
             subPhase += low / sr;
             if (subPhase >= 1.0f) subPhase -= 1.0f;
 
@@ -298,6 +323,8 @@ public:
     }
 
 private:
+    float deepPhase = 0, nextVel = 1;
+    int next = -1, choke = 0;
     static float hz (int note) { return 440.0f * std::pow (2.0f, (float) (note - 69) / 12.0f); }
     float coeff (float f) const { return std::tan (pi * std::clamp (f, 10.0f, sr * 0.45f) / sr); }
 

@@ -34,8 +34,9 @@ const FxSpec fxSpecs[bob::numFx] = {
 };
 
 struct LayerSpec { const char* id; const char* name; float lo, hi, def; };
-const LayerSpec layerSpecs[5] = { {"layerOn","Capa 3",0,1,0}, {"lwave","Capa 3 Onda",0,1,1}, {"loct","Capa 3 Octava",-1,3,1},
-                                  {"lwidth","Capa 3 Ancho",0,1,0.6f}, {"lvol","Capa 3 Volumen",0,1,0.4f} };
+const LayerSpec layerSpecs[6] = { {"layerOn","Capa 3",0,1,0}, {"lwave","Capa 3 Onda",0,1,0}, {"loct","Capa 3 Octava",-1,3,0},
+                                  {"lwidth","Capa 3 Ancho",0,1,0}, {"lvol","Capa 3 Volumen",0,1,0},
+                                  {"lsub","Mas Sub",0,1,0} };
 
 float presetValue (int preset, int i)
 {
@@ -77,7 +78,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout layout()
         }
     }
     l.add (std::make_unique<juce::AudioParameterBool> (juce::ParameterID { "layerOn", 1 }, "Capa 3", false));
-    for (int i = 1; i < 5; ++i)
+    for (int i = 1; i < 6; ++i)
     {
         const auto& s = layerSpecs[i];
         l.add (std::make_unique<juce::AudioParameterFloat> (juce::ParameterID { s.id, 1 }, s.name,
@@ -95,7 +96,7 @@ BobBass::BobBass()
     gainDb = apvts.getRawParameterValue ("gain");
     classicMode = apvts.getRawParameterValue ("classic");
     for (int i = 0; i < bob::numFx; ++i) fxRaw[(size_t) i] = apvts.getRawParameterValue (fxSpecs[i].id);
-    for (int i = 0; i < 5; ++i) layerRaw[i] = apvts.getRawParameterValue (layerSpecs[i].id);
+    for (int i = 0; i < 6; ++i) layerRaw[i] = apvts.getRawParameterValue (layerSpecs[i].id);
     applyPreset (0);
     userName = factoryId (0);
     installPresets (false);
@@ -127,9 +128,8 @@ std::vector<std::pair<juce::String, float>> BobBass::presetValues (int index) co
     put ("width", f.width);
     put ("clickType", (float) f.click);
     const auto& layer3 = bob::presets[index].layer;       // los originales la llevan apagada
-    const float values[5] = { layer3.volume > 0 ? 1.0f : 0.0f, layer3.wave, layer3.oct, layer3.width,
-                              layer3.volume > 0 ? layer3.volume : layerSpecs[4].def };
-    for (int i = 0; i < 5; ++i) v.push_back ({ layerSpecs[i].id, values[i] });
+    const float values[6] = { layer3.volume > 0 ? 1.0f : 0.0f, layer3.wave, layer3.oct, layer3.width, layer3.volume, layer3.sub };
+    for (int i = 0; i < 6; ++i) v.push_back ({ layerSpecs[i].id, values[i] });
     return v;
 }
 
@@ -372,9 +372,13 @@ void BobBass::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer& 
     if ((int) layerLeft.size() < n) { layerLeft.resize ((size_t) n); layerRight.resize ((size_t) n); }
     std::fill (layerLeft.begin(), layerLeft.end(), 0.0f);
     std::fill (layerRight.begin(), layerRight.end(), 0.0f);
+    if ((int) deepBuffer.size() < n) deepBuffer.resize ((size_t) n);
+    std::fill (deepBuffer.begin(), deepBuffer.end(), 0.0f);
     auto draw = [&] (int from, int count)
     {
         layer.render (layerLeft.data() + from, layerRight.data() + from, count, lc);
+        engine.deepOut = deepBuffer.data() + from;
+        classicEngine.deepOut = deepBuffer.data() + from;
         if (classic) classicEngine.render (l + from, r + from, count, cp);
         else         engine.render (l + from, r + from, subBuffer.data() + from, count, p);
     };
@@ -386,7 +390,15 @@ void BobBass::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer& 
         draw (pos, at - pos);
         pos = at;
         const auto m = meta.getMessage();
-        if (m.isNoteOn())       { engine.noteOn (m.getNoteNumber(), m.getFloatVelocity()); layer.noteOn (m.getNoteNumber(), m.getFloatVelocity()); classicEngine.noteOn (m.getNoteNumber(), m.getFloatVelocity()); lastNote = m.getNoteNumber(); }
+        if (m.isNoteOn())
+        {
+            const int note = m.getNoteNumber();
+            const float v = m.getFloatVelocity();
+            if (p.glide < 0.005f)   // CUT SELF incluido; con glide las notas se deslizan
+            { engine.cut (note, v); classicEngine.cut (note, v); layer.cut (note, v); }
+            else                { engine.noteOn (note, v); classicEngine.noteOn (note, v); layer.noteOn (note, v); }
+            lastNote = note;
+        }
         else if (m.isNoteOff()) { engine.noteOff (m.getNoteNumber()); layer.noteOff (m.getNoteNumber()); classicEngine.noteOff (m.getNoteNumber()); }
         else if (m.isAllNotesOff() || m.isAllSoundOff()) { engine.allOff(); layer.allOff(); classicEngine.allOff(); }
     }
@@ -397,6 +409,22 @@ void BobBass::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer& 
     {
         fx.process (l, r, n, e);
         master.process (l, r, subBuffer.data(), n, p.hp, p.lp);
+    }
+    {   // MAS SUB y SOLO CAPA; en cero / apagados no tocan nada
+        float deepTarget = layerRaw[5]->load();
+        if (p.hp > 25.0f) deepTarget /= 1.0f + std::pow (p.hp / 40.0f, 4.0f);     // el HP tambien lo cierra
+        const float baseTarget = solo.load() ? 0.0f : 1.0f;
+        const float smooth = (float) (1.0 - std::exp (-1.0 / (0.01 * juce::jmax (8000.0, getSampleRate()))));
+        if (deepTarget > 0 || deepNow > 1.0e-5f || baseTarget < 1.0f || baseNow < 0.9999f)
+            for (int i = 0; i < n; ++i)
+            {
+                deepNow += (deepTarget - deepNow) * smooth;
+                baseNow += (baseTarget - baseNow) * smooth;
+                const float add = deepBuffer[(size_t) i] * deepNow * 0.6f, room = 1.0f - 0.3f * deepNow;
+                l[i] = (l[i] * room + add) * baseNow;
+                r[i] = (r[i] * room + add) * baseNow;
+            }
+        else { deepNow = 0; baseNow = 1; }
     }
     buffer.addFrom (0, 0, layerLeft.data(), n);
     buffer.addFrom (1, 0, layerRight.data(), n);
@@ -810,6 +838,13 @@ public:
 
     void drawButtonText (juce::Graphics& g, juce::TextButton& b, bool, bool) override
     {
+        if (b.getComponentID() == "pill")
+        {
+            g.setColour (b.getToggleState() ? juce::Colour (0xff0b0b0f) : juce::Colour (t.ink));
+            g.setFont (din (19.0f));
+            thick (g, b.getButtonText(), b.getLocalBounds().toFloat(), juce::Justification::centred);
+            return;
+        }
         if (b.getComponentID() == "fx")
         {
             const float lift = b.getButtonText() == "<<" ? 1.5f : -2.0f;
@@ -818,7 +853,7 @@ public:
                 g.fillRect (juce::Rectangle<float> (15, 15).withCentre (b.getLocalBounds().toFloat().getCentre().translated (-1, lift)));
             else
             {
-                g.setFont (din (32.0f));
+                g.setFont (din (b.getButtonText() == "CAPA" ? 23.0f : 32.0f));
                 thick (g, b.getButtonText(), b.getLocalBounds().toFloat().withTrimmedRight (2).translated (0, lift), juce::Justification::centred);
             }
             return;
@@ -879,6 +914,15 @@ public:
             g.drawRoundedRectangle (top, 5, 2.0f);
             g.setColour (juce::Colours::white.withAlpha (0.45f));
             g.fillRoundedRectangle (top.getX() + 5, top.getY() + 3, top.getWidth() * 0.45f, 3, 1.5f);
+            return;
+        }
+        if (b.getComponentID() == "pill")        // interruptor: lleno de color cuando esta prendido
+        {
+            const auto box = b.getLocalBounds().toFloat().reduced (2);
+            g.setColour (b.getToggleState() ? tintOf (b, juce::Colour (t.accent)) : juce::Colour (t.panel).brighter (over ? 0.2f : 0.05f));
+            g.fillRoundedRectangle (box, 7);
+            g.setColour (tintOf (b, juce::Colour (t.accent)));
+            g.drawRoundedRectangle (box, 7, 2.0f);
             return;
         }
         const auto r = b.getLocalBounds().toFloat().reduced (2);
@@ -1590,9 +1634,10 @@ public:
         power.setBounds (46, 32, 32, 32);
         addAndMakeVisible (power);
         powerAttach = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (p.apvts, "layerOn", power);
-        const char* ids[4] = { "lwave", "loct", "lwidth", "lvol" };
-        const juce::Rectangle<int> at[4] = { { 313, 102, 90, 90 }, { 432, 124, 66, 46 }, { 523, 102, 90, 90 }, { 633, 102, 90, 90 } };
-        for (int i = 0; i < 4; ++i)
+        const char* ids[5] = { "lwave", "loct", "lwidth", "lvol", "lsub" };
+        const juce::Rectangle<int> at[5] = { { 291, 128, 74, 74 }, { 378, 142, 56, 44 }, { 451, 128, 74, 74 },
+                                             { 543, 128, 74, 74 }, { 644, 122, 86, 86 } };
+        for (int i = 0; i < 5; ++i)
         {
             auto& s = sliders[(size_t) i];
             s.setName (ids[i]);
@@ -1604,23 +1649,60 @@ public:
             addAndMakeVisible (s);
             attach[(size_t) i] = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (p.apvts, ids[i], s);
         }
-        for (int i = 0; i < 2; ++i)
+        const int readX[3] = { 458, 550, 657 };
+        for (int i = 0; i < 3; ++i)
         {
             auto& r = readouts[(size_t) i];
             r.connect (sliders[(size_t) (i + 2)], Readout::percent);
-            r.setBounds (i == 0 ? 538 : 648, 224, 60, 22);
+            r.setBounds (readX[i], 232, 60, 22);
             addAndMakeVisible (r);
         }
+
+        ideas.setTextWhenNothingSelected ("ELIGE UN SONIDO PARA EMPEZAR");
+        const char* names[6] = { "Suave y profundo", "Brillo clasico", "Ancho gigante", "Brillo arriba", "Solo mas sub", "Todo en cero" };
+        for (int i = 0; i < 6; ++i) ideas.addItem (names[i], i + 1);
+        ideas.setBounds (452, 80, 268, 30);
+        ideas.onChange = [this] { applyIdea (ideas.getSelectedId() - 1); };
+        addAndMakeVisible (ideas);
+
+        for (auto* b : { &soloButton })
+        {
+            b->setClickingTogglesState (true);
+            b->setComponentID ("pill");
+            b->setWantsKeyboardFocus (false);
+            b->setMouseClickGrabsKeyboardFocus (false);
+            addAndMakeVisible (*b);
+        }
+        soloButton.setBounds (90, 236, 148, 28);
+        soloButton.onClick = [this] { proc.solo = soloButton.getToggleState(); };
         colourControls();
+    }
+
+    // puntos de partida: onda, octava, ancho, volumen, mas sub
+    void applyIdea (int i)
+    {
+        if (i < 0 || i > 5) return;
+        const float v[6][5] = { { 0.0f, 1, 0.30f, 0.45f, 0.40f }, { 1.0f, 1, 0.50f, 0.45f, 0.0f }, { 1.0f, 1, 1.0f, 0.60f, 0.30f },
+                                { 0.5f, 2, 0.70f, 0.65f, 0.0f },  { 0.0f, 0, 0.0f, 0.0f, 0.70f },  { 0.0f, 0, 0.0f, 0.0f, 0.0f } };
+        const char* ids[6] = { "lwave", "loct", "lwidth", "lvol", "lsub", "layerOn" };
+        for (int k = 0; k < 6; ++k)
+        {
+            auto* param = proc.apvts.getParameter (ids[k]);
+            const float value_ = k < 5 ? v[i][k] : (v[i][3] > 0 ? 1.0f : 0.0f);
+            param->beginChangeGesture();
+            param->setValueNotifyingHost (param->convertTo0to1 (value_));
+            param->endChangeGesture();
+        }
     }
 
     void setEnergy (float e) { energy = e; }
 
     void colourControls()
     {
-        const juce::uint32 tints[4] = { 0, 1, 2, 3 };
-        for (int i = 0; i < 4; ++i)
-            sliders[(size_t) i].getProperties().set ("tint", (juce::int64) colour ((int) tints[i]).getARGB());
+        for (int i = 0; i < 5; ++i)
+            sliders[(size_t) i].getProperties().set ("tint", (juce::int64) colour (i).getARGB());
+        soloButton.getProperties().set ("tint", (juce::int64) colour (1).getARGB());
+        ideas.setColour (juce::ComboBox::arrowColourId, colour (1));
         power.getProperties().set ("tint", (juce::int64) colour (1).getARGB());
         for (auto& r : readouts)
             r.setColour (juce::Label::textColourId, juce::Colour (look.t.ink));
@@ -1642,10 +1724,10 @@ public:
         for (int i = 0; i < title.length(); ++i)
         {
             const auto letter = title.substring (i, i + 1);
-            if (letter == " ") { x += 9.0f; continue; }
-            const auto font = din (36.0f);
+            if (letter == " ") { x += 7.0f; continue; }
+            const auto font = din (28.0f);
             juce::GlyphArrangement glyph;
-            glyph.addLineOfText (font, letter, x, 62.0f + 3.0f * std::sin (t * 4.0f + (float) i * 0.6f));
+            glyph.addLineOfText (font, letter, x, 60.0f + 2.5f * std::sin (t * 4.0f + (float) i * 0.6f));
             juce::Path outline;
             glyph.createPath (outline);
             g.setColour (black);
@@ -1655,14 +1737,14 @@ public:
             x += glyph.getBoundingBox (0, -1, true).getWidth() + 2.0f;
         }
 
-        const juce::Rectangle<float> wave (48, 84, 240, 130);
+        const juce::Rectangle<float> wave (48, 84, 232, 120);
         g.setColour (juce::Colour (0xff08090b)); g.fillRect (wave);
         g.setColour (ink); sketchBox (g, wave, 1.6f);
-        const float shape = value ("lwave"), size = 34.0f + 20.0f * energy;
+        const float shape = value ("lwave"), size = 30.0f + 18.0f * energy;
         juce::Path line;
-        for (int i = 0; i <= 220; ++i)
+        for (int i = 0; i <= 212; ++i)
         {
-            const double ph = (double) i / 73.0 + (double) t * (0.7 + 0.8 * energy);
+            const double ph = (double) i / 70.0 + (double) t * (0.7 + 0.8 * energy);
             const float y = wave.getCentreY() - bob::layerShape (ph - std::floor (ph), shape, 0.0) * size;
             if (i == 0) line.startNewSubPath (58.0f, y); else line.lineTo (58.0f + (float) i, y);
         }
@@ -1671,27 +1753,43 @@ public:
 
         g.setFont (din (18.0f));
         g.setColour (ink);
-        thick (g, "SINE  /  TRIANGLE  /  SAW", juce::Rectangle<int> (48, 222, 240, 22), juce::Justification::centred);
-        const char* names[4] = { "ONDA", "OCT", "ANCHO", "VOLUMEN" };
-        const int centres[4] = { 358, 465, 568, 678 };
-        g.setFont (din (24.0f));
-        for (int i = 0; i < 4; ++i)
+        thick (g, "SINE  /  TRIANGLE  /  SAW", juce::Rectangle<int> (48, 212, 232, 22), juce::Justification::centred);
+        const char* names[5] = { "ONDA", "OCT", "ANCHO", "VOLUMEN", "M\xc3\x81S SUB" };
+        const int centres[5] = { 328, 406, 488, 580, 687 };
+        g.setFont (din (22.0f));
+        for (int i = 0; i < 5; ++i)
         {
             g.setColour (colour (i));
-            thick (g, names[i], juce::Rectangle<int> (centres[i] - 55, 198, 110, 26), juce::Justification::centred);
+            thick (g, juce::String::fromUTF8 (names[i]), juce::Rectangle<int> (centres[i] - 46, 208, 92, 24), juce::Justification::centred);
         }
-        g.setFont (din (19.0f));
+        g.setFont (din (18.0f));
         g.setColour (ink);
         thick (g, shape < 0.25f ? "SINE" : shape < 0.75f ? "TRIANGLE" : "SAW",
-               juce::Rectangle<int> (303, 224, 110, 22), juce::Justification::centred);
+               juce::Rectangle<int> (283, 232, 90, 22), juce::Justification::centred);
 
+        // ayuda: que hace lo que esta debajo del mouse
+        const std::pair<juce::Component*, const char*> help[] = {
+            { &power,      "ENCENDER: prende o apaga la capa. Es como un segundo m\xc3\xbasico que toca tu misma nota." },
+            { &sliders[0], "ONDA: el timbre. Izquierda suave como una flauta, derecha filosa como un zumbido." },
+            { &sliders[1], "OCT: qu\xc3\xa9 tan agudo toca la capa. 0 = tu misma nota, +1 = una m\xc3\xa1s aguda. Arrastra arriba o abajo." },
+            { &sliders[2], "ANCHO: abre el sonido hacia los lados, como separar dos parlantes." },
+            { &sliders[3], "VOLUMEN: cu\xc3\xa1nta capa se suma a tu bajo. En cero no se escucha." },
+            { &sliders[4], "M\xc3\x81S SUB: retumbo grave (30 a 55 Hz) que se siente en el pecho. Funciona aunque la capa est\xc3\xa9 apagada." },
+            { &ideas,      "PUNTOS DE PARTIDA: elige uno y despu\xc3\xa9s mueve las perillas a tu gusto." },
+            { &soloButton, "SOLO CAPA: apaga tu bajo un momento para escuchar solo la capa (necesita VOLUMEN arriba)." } };
+        juce::String tip;
+        for (const auto& h : help)
+            if (h.first->isMouseOver (true)) tip = juce::String::fromUTF8 (h.second);
         g.setFont (din (19.0f));
-        thick (g, "Abajo: tu sonido de siempre.   Arriba y a los lados: la capa nueva.",
-               juce::Rectangle<int> (150, 290, 476, 22), juce::Justification::centred);
-        const bool on = value ("layerOn") > 0.5f;
-        g.setColour (colour (on ? 3 : 1));
-        thick (g, on ? "CAPA ENCENDIDA" : "CAPA APAGADA: toca el boton de arriba",
-               juce::Rectangle<int> (150, 318, 476, 22), juce::Justification::centred);
+        g.setColour (tip.isEmpty() ? colour (1) : ink);
+        g.drawFittedText (tip.isEmpty() ? juce::String ("Pon el mouse sobre una perilla o boton y aqui te explico que hace.") : tip,
+                          juce::Rectangle<int> (150, 290, 476, 48), juce::Justification::centred, 2);
+        if (proc.userName != lastPreset)
+        {
+            lastPreset = proc.userName;
+            ideas.setSelectedId (0, juce::dontSendNotification);
+        }
+        soloButton.setToggleState (proc.solo.load(), juce::dontSendNotification);
 
         // cohetes y naves que cruzan; mas rapidos cuando suena
         const float speed = 1.0f + 1.5f * energy;
@@ -1714,12 +1812,12 @@ public:
 
         toy (g, 1, 718.0f, 52.0f, 11.0f, colour (2), energy, black);    // planeta
         toy (g, 0, 682.0f, 40.0f, 8.0f, colour (1), energy, black);
-        toy (g, 0, 300.0f, 110.0f, 7.0f, colour (3), energy, black);
-        toy (g, 5, 428.0f, 100.0f, 9.0f, colour (4), energy, black);
-        toy (g, 0, 508.0f, 244.0f, 6.0f, colour (0), energy, black);
+        toy (g, 0, 298.0f, 100.0f, 7.0f, colour (3), energy, black);
+        toy (g, 5, 422.0f, 100.0f, 9.0f, colour (4), energy, black);
+        toy (g, 0, 402.0f, 262.0f, 6.0f, colour (0), energy, black);
 
-        robot (g, 96.0f, 300.0f, colour (0), 0.0f);
-        robot (g, 682.0f, 300.0f, colour (5), 1.9f);
+        robot (g, 96.0f, 309.0f, colour (0), 0.0f);
+        robot (g, 682.0f, 309.0f, colour (5), 1.9f);
     }
 
 private:
@@ -1738,7 +1836,7 @@ private:
         const juce::Colour white (0xfff6f4ee), black (0xff0b0b0f);
         const juce::uint32 now = juce::Time::getMillisecondCounter();
         const float t = (float) (now % 1000000) * 0.007f + phase;
-        cy -= std::abs (std::sin (t)) * (7.0f + 8.0f * energy);
+        cy -= std::abs (std::sin (t)) * (4.0f + 5.0f * energy);
         cx += std::sin (t * 0.5f) * 8.0f;
         const float tip = cx + 6.0f * std::sin (t + 1.0f);
         g.setColour (white); g.drawLine (cx, cy - 18, tip, cy - 31, 2.4f);
@@ -1765,10 +1863,13 @@ private:
     Look& look;
     float energy = 0, travel = 0, lastTime = 0;
     juce::ToggleButton power;
-    std::array<juce::Slider, 4> sliders;
-    std::array<Readout, 2> readouts;
+    std::array<juce::Slider, 5> sliders;
+    juce::ComboBox ideas;
+    juce::TextButton soloButton { "SOLO CAPA" };
+    juce::String lastPreset;
+    std::array<Readout, 3> readouts;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> powerAttach;
-    std::array<std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment>, 4> attach;
+    std::array<std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment>, 5> attach;
 };
 
 
@@ -2165,6 +2266,7 @@ public:
         {
             capaPage.setVisible (! capaPage.isVisible());
             capaButton.setButtonText (capaPage.isVisible() ? "<<" : "CAPA");
+            if (! capaPage.isVisible()) proc.solo = false;
             if (capaPage.isVisible()) { browser.setVisible (false); closeFx(); capaPage.toFront (false); }
         };
         addChildComponent (capaPage);
@@ -2550,7 +2652,7 @@ private:
     }
 
     void closeFx()   { fxPage.setVisible (false);   fxButton.setButtonText ("FX"); }
-    void closeCapa() { capaPage.setVisible (false); capaButton.setButtonText ("CAPA"); }
+    void closeCapa() { capaPage.setVisible (false); capaButton.setButtonText ("CAPA"); proc.solo = false; }
 
     void openBrowser()
     {
@@ -2630,6 +2732,7 @@ public:
         fit();
         startTimerHz (30);
     }
+    ~Editor() override { proc.solo = false; }        // sin ventana no hay como apagarlo
 
 private:
     void fit()

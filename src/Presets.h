@@ -4,7 +4,7 @@
 namespace bob
 {
 struct PresetFx { float hyper, dim, drive; int type; float width, low, high; int click; };
-struct PresetLayer { float wave = 1.0f, oct = 1.0f, width = 0.6f, volume = 0.0f, gain = 0.0f; };   // gain: dB, deja sitio a la capa   // volumen 0 = apagada
+struct PresetLayer { float wave = 0.0f, oct = 0.0f, width = 0.0f, volume = 0.0f, gain = 0.0f, sub = 0.0f; };   // gain: dB, deja sitio a la capa   // volumen 0 = apagada
 struct Preset { const char* name; const char* genre; Params p; PresetFx fx; PresetLayer layer {}; };
 
 // sonido: punch grosor wave lp hp chorus | uni det sub cut reso env dec sus rel glide atk | oct nivel click

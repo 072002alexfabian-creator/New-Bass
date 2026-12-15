@@ -170,6 +170,105 @@ int main()
         juce::PNGImageFormat().writeImageToStream (e->createComponentSnapshot (e->getLocalBounds()), out);
         p.loadFactory (0);
     }
+    {   // MAS SUB (27-55 Hz), CUT SELF y SOLO CAPA
+        auto play = [&] (std::vector<std::array<int, 3>> events, int blocks)     // bloque, nota, 1=on
+        {
+            p.prepareToPlay (48000, 512);
+            std::vector<float> x;
+            for (int block = 0; block < blocks; ++block)
+            {
+                juce::MidiBuffer mm;
+                for (const auto& ev : events)
+                    if (ev[0] == block)
+                        mm.addEvent (ev[2] ? juce::MidiMessage::noteOn (1, ev[1], 0.9f) : juce::MidiMessage::noteOff (1, ev[1]), 0);
+                p.processBlock (b, mm);
+                for (int s = 0; s < 512; ++s) x.push_back (b.getSample (0, s));
+            }
+            return x;
+        };
+        auto band = [] (const std::vector<float>& x, double lo, double hi)
+        {
+            double sum = 0; const int N = 48000;
+            for (int bin = (int) lo; bin <= (int) hi; ++bin)
+            {
+                double re = 0, im = 0;
+                for (int s = 0; s < N; ++s)
+                {
+                    const double w = 0.5 - 0.5 * std::cos (6.283185307 * s / N), a = 6.283185307 * bin * s / N;
+                    re += w * x[(size_t) s + 2400] * std::cos (a); im += w * x[(size_t) s + 2400] * std::sin (a);
+                }
+                sum += re * re + im * im;
+            }
+            return 10 * std::log10 (sum + 1e-9);
+        };
+        auto set = [&] (const char* id, float v) { p.apvts.getParameter (id)->setValueNotifyingHost (v); };
+        for (int preset : { 0, 10, 26 })
+            for (int note : { 24, 31, 36, 43, 48 })
+            {
+                p.loadFactory (preset);
+                const auto off = play ({ { 0, note, 1 } }, 110);
+                set ("lsub", 0.5f); const auto half = play ({ { 0, note, 1 } }, 110);
+                set ("lsub", 1.0f); const auto full = play ({ { 0, note, 1 } }, 110);
+                float peak = 0; for (float v : full) peak = juce::jmax (peak, std::abs (v));
+                std::printf ("massub preset %d nota %d: 25-55 Hz  0=%.1f  50%%=%.1f  100%%=%.1f dB  pico %.2f\n",
+                             preset, note, band (off, 25, 55), band (half, 25, 55), band (full, 25, 55), peak);
+                if (band (full, 25, 55) < band (off, 25, 55) + 2.0 || peak > 1.0f) ++bad;
+            }
+        p.loadFactory (0);
+        // CUT SELF incluido: sin glide la nota vieja no vuelve; con glide si
+        for (int gl = 0; gl < 2; ++gl)
+        {
+            p.loadFactory (0);
+            set ("glide", gl ? 0.3f : 0.0f);
+            const auto x = play ({ { 0, 36, 1 }, { 40, 43, 1 }, { 80, 43, 0 } }, 200);
+            float tail = 0, jump = 0;
+            for (size_t s = 150 * 512; s < x.size(); ++s) tail = juce::jmax (tail, std::abs (x[s]));
+            for (size_t s = 40 * 512 - 100; s < 40 * 512 + 800; ++s) jump = juce::jmax (jump, std::abs (x[s + 1] - x[s]));
+            std::printf ("glide %d: nota vieja despues %.4f  salto %.3f\n", gl, tail, jump);
+            if (gl ? tail < 0.05f : (tail > 0.01f || jump > 0.1f)) ++bad;
+        }
+        p.loadFactory (bob::numPresets - 3);
+        const auto with = play ({ { 0, 36, 1 } }, 100);
+        p.solo = true;
+        const auto only = play ({ { 0, 36, 1 } }, 100);
+        std::printf ("solo: sub %.1f dB (con bajo %.1f)\n", band (only, 25, 80), band (with, 25, 80));
+        if (band (only, 25, 80) > band (with, 25, 80) - 10) ++bad;
+        p.solo = false;
+        p.loadFactory (0);
+    }
+    {   // perillas de CAPA en cero: prender la capa no cambia nada
+        auto play = [&] (bool on)
+        {
+            std::unique_ptr<juce::AudioProcessor> own (createPluginFilter());     // motor recien abierto cada vez
+            auto& q = *dynamic_cast<BobBass*> (own.get());
+            q.loadFactory (0);
+            q.apvts.getParameter ("layerOn")->setValueNotifyingHost (on ? 1.0f : 0.0f);
+            q.prepareToPlay (48000, 512);
+            std::vector<float> x;
+            for (int block = 0; block < 100; ++block)
+            {
+                juce::MidiBuffer mm;
+                if (block == 0) mm.addEvent (juce::MidiMessage::noteOn (1, 36, 0.9f), 0);
+                q.processBlock (b, mm);
+                for (int c = 0; c < 2; ++c)
+                    for (int s = 0; s < 512; ++s) x.push_back (b.getSample (c, s));
+            }
+            return x;
+        };
+        const bool same = play (false) == play (true);
+        std::printf ("capa prendida en cero igual: %d\n", same ? 1 : 0);
+        if (! same) ++bad;
+        p.theme = 1; p.zoom = 100;
+        e.reset (p.createEditor());
+        for (auto* c : e->getChildComponent (0)->getChildren())
+            if (auto* btn = dynamic_cast<juce::TextButton*> (c))
+                if (btn->getButtonText() == "CAPA") btn->onClick();
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (200);
+        juce::File f ("/tmp/bob_capa_cero.png"); f.deleteFile();
+        juce::FileOutputStream out (f);
+        juce::PNGImageFormat().writeImageToStream (e->createComponentSnapshot (e->getLocalBounds()), out);
+        p.loadFactory (0);
+    }
     // pegada y ancho al maximo: sin picos fuera de rango y en mono igual que antes
     for (auto id : { "bounce", "width", "sub" }) p.apvts.getParameter (id)->setValueNotifyingHost (1.0f);
     p.prepareToPlay (48000, 512);

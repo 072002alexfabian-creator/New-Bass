@@ -40,19 +40,32 @@ struct Layer
         target = hz (note);
         if (! legato || freq <= 0) { if (freq <= 0) freq = target; vel = 0.5f + 0.5f * velocity; stage = 1; }
     }
+    void cut (int note, float velocity)
+    {
+        held = 0;
+        if (env < 0.01f) { next = -1; choke = 0; stage = 0; noteOn (note, velocity); return; }
+        next = note; nextVel = velocity;
+        if (choke == 0) choke = (int) (rate * 0.003);
+    }
     void noteOff (int note)
     {
+        if (note == next) { next = -1; stage = 3; }
         const int before = held;
         remove (note);
         if (held > 0) target = hz (stack[(size_t) held - 1]);
         else if (before > 0) stage = 3;
     }
-    void allOff() { held = 0; stage = 3; }
+    void allOff() { held = 0; stage = 3; next = -1; choke = 0; }
 
     // suma la capa en l y r
     void render (float* l, float* r, int n, const Controls& c)
     {
-        if (c.volume <= 0 && gain < 1.0e-5f) { gain = 0; env = 0; return; }
+        if (c.volume <= 0 && gain < 1.0e-5f)
+        {
+            gain = 0; env = 0; choke = 0;
+            if (next >= 0) { const int note = next; next = -1; noteOn (note, nextVel); }
+            return;
+        }
         const float up = 1.0f / (float) (std::max (0.001f, c.attack) * rate);
         const float down = coef (c.decay * 0.3f), off = coef (std::max (0.01f, c.release) * 0.25f);
         const float slide = coef (c.glide * 0.3f + 0.001f), smooth = coef (0.01f);
@@ -67,6 +80,11 @@ struct Layer
             if (stage == 1)      { env += up; if (env >= 1.0f) { env = 1.0f; stage = 2; } }
             else if (stage == 2) env = c.sustain + (env - c.sustain) * down;
             else                 env *= off;
+            if (choke > 0)
+            {
+                env *= 0.96f;
+                if (--choke == 0 && next >= 0) { const int note = next; next = -1; stage = 0; noteOn (note, nextVel); }
+            }
             gain = c.volume + (gain - c.volume) * smooth;
             freq = target + (freq - target) * slide;
 
@@ -110,6 +128,7 @@ private:
     std::array<float, 2> low {}, high1 {}, high2 {};
     std::array<int, 16> stack {};
     int held = 0, stage = 0;
-    float env = 0, gain = 0, vel = 1;
+    float env = 0, gain = 0, vel = 1, nextVel = 1;
+    int next = -1, choke = 0;
 };
 }
