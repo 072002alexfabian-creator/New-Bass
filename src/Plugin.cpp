@@ -33,6 +33,10 @@ const FxSpec fxSpecs[bob::numFx] = {
     {"clickType","Tipo de click",0,4,0,0,"EDM,Pop,RnB,DnB,House"}
 };
 
+struct LayerSpec { const char* id; const char* name; float lo, hi, def; };
+const LayerSpec layerSpecs[5] = { {"layerOn","Capa 3",0,1,0}, {"lwave","Capa 3 Onda",0,1,1}, {"loct","Capa 3 Octava",-1,3,1},
+                                  {"lwidth","Capa 3 Ancho",0,1,0.6f}, {"lvol","Capa 3 Volumen",0,1,0.4f} };
+
 float presetValue (int preset, int i)
 {
     return reinterpret_cast<const float*> (&bob::presets[preset].p)[i];
@@ -72,6 +76,13 @@ juce::AudioProcessorValueTreeState::ParameterLayout layout()
             l.add (std::make_unique<juce::AudioParameterFloat> (id, f.name, r, f.def, shortText()));
         }
     }
+    l.add (std::make_unique<juce::AudioParameterBool> (juce::ParameterID { "layerOn", 1 }, "Capa 3", false));
+    for (int i = 1; i < 5; ++i)
+    {
+        const auto& s = layerSpecs[i];
+        l.add (std::make_unique<juce::AudioParameterFloat> (juce::ParameterID { s.id, 1 }, s.name,
+                   juce::NormalisableRange<float> (s.lo, s.hi, i == 2 ? 1.0f : 0.0f), s.def, shortText()));
+    }
     return l;
 }
 }
@@ -84,6 +95,7 @@ BobBass::BobBass()
     gainDb = apvts.getRawParameterValue ("gain");
     classicMode = apvts.getRawParameterValue ("classic");
     for (int i = 0; i < bob::numFx; ++i) fxRaw[(size_t) i] = apvts.getRawParameterValue (fxSpecs[i].id);
+    for (int i = 0; i < 5; ++i) layerRaw[i] = apvts.getRawParameterValue (layerSpecs[i].id);
     applyPreset (0);
     userName = factoryId (0);
     installPresets (false);
@@ -99,7 +111,7 @@ std::vector<std::pair<juce::String, float>> BobBass::presetValues (int index) co
 {
     std::vector<std::pair<juce::String, float>> v;
     for (int i = 0; i < 22; ++i) v.push_back ({ specs[i].id, presetValue (index, i) });
-    v.push_back ({ "gain", 0.0f });
+    v.push_back ({ "gain", bob::presets[index].layer.gain });
     v.push_back ({ "classic", 1.0f });
     for (const auto& spec : fxSpecs)
     {
@@ -114,6 +126,10 @@ std::vector<std::pair<juce::String, float>> BobBass::presetValues (int index) co
     if (std::abs (f.low) + std::abs (f.high) > 0) { put ("eqOn", 1); put ("f1", 45.0f); put ("g1", f.low); put ("g2", f.high); }
     put ("width", f.width);
     put ("clickType", (float) f.click);
+    const auto& layer3 = bob::presets[index].layer;       // los originales la llevan apagada
+    const float values[5] = { layer3.volume > 0 ? 1.0f : 0.0f, layer3.wave, layer3.oct, layer3.width,
+                              layer3.volume > 0 ? layer3.volume : layerSpecs[4].def };
+    for (int i = 0; i < 5; ++i) v.push_back ({ layerSpecs[i].id, values[i] });
     return v;
 }
 
@@ -143,10 +159,13 @@ void BobBass::installPresets (bool restore)
 {
     const auto marker = dataFolder().getChildFile ("carpeta_presets.txt");
     const bool firstTime = ! marker.existsAsFile();
-    if (! firstTime && ! restore && presetRoot().isDirectory()) return;   // respeta lo que el usuario movio o borro
+    // cuantos originales ya se escribieron alguna vez ("ok" = los 35 de antes)
+    const int known = firstTime ? 0 : marker.loadFileAsString().trim() == "ok" ? 35 : marker.loadFileAsString().getIntValue();
+    const bool complete = restore || firstTime || ! presetRoot().isDirectory();
+    if (! complete && known >= bob::numPresets) return;   // respeta lo que el usuario movio o borro
 
     const auto existing = presetList();
-    for (int i = 0; i < bob::numPresets; ++i)
+    for (int i = complete ? 0 : known; i < bob::numPresets; ++i)
     {
         const juce::String name (bob::presets[i].name);
         bool there = false;                          // tambien si lo movio a otra carpeta
@@ -170,7 +189,7 @@ void BobBass::installPresets (bool restore)
         for (const auto& old : dataFolder().getChildFile ("Presets").findChildFiles (juce::File::findFiles, false, "*.xml"))
             if (! mine.getChildFile (old.getFileName()).exists())
                 old.copyFileTo (mine.getChildFile (old.getFileName()));
-    if (dataFolder().createDirectory().wasOk()) marker.replaceWithText ("ok");
+    if (dataFolder().createDirectory().wasOk()) marker.replaceWithText (juce::String (bob::numPresets));
 }
 
 juce::StringArray BobBass::presetList()
@@ -254,6 +273,11 @@ void BobBass::applyState (const juce::ValueTree& state)
 
 void BobBass::resetFx()
 {
+    for (const auto& s : layerSpecs)                      // un preset sin capa la deja apagada
+    {
+        auto* p = apvts.getParameter (s.id);
+        p->setValueNotifyingHost (p->getDefaultValue());
+    }
     for (const auto& f : fxSpecs)
     {
         auto* p = apvts.getParameter (f.id);
@@ -341,8 +365,16 @@ void BobBass::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer& 
         else         { engine.reset(); fx.reset(); }
         wasClassic = classic;
     }
+    const bool layerOn = layerRaw[0]->load() > 0.5f;
+    bob::Layer::Controls lc { layerOn ? layerRaw[4]->load() : 0.0f, layerRaw[1]->load(), layerRaw[3]->load(),
+                              juce::roundToInt (layerRaw[2]->load()) + juce::roundToInt (p.oct),
+                              p.attack, p.decay, p.sustain, p.release, p.glide };
+    if ((int) layerLeft.size() < n) { layerLeft.resize ((size_t) n); layerRight.resize ((size_t) n); }
+    std::fill (layerLeft.begin(), layerLeft.end(), 0.0f);
+    std::fill (layerRight.begin(), layerRight.end(), 0.0f);
     auto draw = [&] (int from, int count)
     {
+        layer.render (layerLeft.data() + from, layerRight.data() + from, count, lc);
         if (classic) classicEngine.render (l + from, r + from, count, cp);
         else         engine.render (l + from, r + from, subBuffer.data() + from, count, p);
     };
@@ -354,9 +386,9 @@ void BobBass::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer& 
         draw (pos, at - pos);
         pos = at;
         const auto m = meta.getMessage();
-        if (m.isNoteOn())       { engine.noteOn (m.getNoteNumber(), m.getFloatVelocity()); classicEngine.noteOn (m.getNoteNumber(), m.getFloatVelocity()); lastNote = m.getNoteNumber(); }
-        else if (m.isNoteOff()) { engine.noteOff (m.getNoteNumber()); classicEngine.noteOff (m.getNoteNumber()); }
-        else if (m.isAllNotesOff() || m.isAllSoundOff()) { engine.allOff(); classicEngine.allOff(); }
+        if (m.isNoteOn())       { engine.noteOn (m.getNoteNumber(), m.getFloatVelocity()); layer.noteOn (m.getNoteNumber(), m.getFloatVelocity()); classicEngine.noteOn (m.getNoteNumber(), m.getFloatVelocity()); lastNote = m.getNoteNumber(); }
+        else if (m.isNoteOff()) { engine.noteOff (m.getNoteNumber()); layer.noteOff (m.getNoteNumber()); classicEngine.noteOff (m.getNoteNumber()); }
+        else if (m.isAllNotesOff() || m.isAllSoundOff()) { engine.allOff(); layer.allOff(); classicEngine.allOff(); }
     }
     draw (pos, n - pos);
 
@@ -366,6 +398,8 @@ void BobBass::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer& 
         fx.process (l, r, n, e);
         master.process (l, r, subBuffer.data(), n, p.hp, p.lp);
     }
+    buffer.addFrom (0, 0, layerLeft.data(), n);
+    buffer.addFrom (1, 0, layerRight.data(), n);
     const float gain = juce::Decibels::decibelsToGain (gainDb->load());
     buffer.applyGainRamp (0, n, lastGain, gain);      // sin chasquidos al moverla
     lastGain = gain;
@@ -778,9 +812,9 @@ public:
     {
         if (b.getComponentID() == "fx")
         {
-            const float lift = b.getButtonText() != "FX" ? 1.5f : -2.0f;
+            const float lift = b.getButtonText() == "<<" ? 1.5f : -2.0f;
             g.setColour (juce::Colour (t.ink));
-            if (b.getButtonText() != "FX")          // abierto: un punto cuadrado
+            if (b.getButtonText() == "<<")          // abierto: un punto cuadrado
                 g.fillRect (juce::Rectangle<float> (15, 15).withCentre (b.getLocalBounds().toFloat().getCentre().translated (-1, lift)));
             else
             {
@@ -831,7 +865,7 @@ public:
     {
         if (b.getComponentID() == "fx")
         {
-            const float depth = down || b.getButtonText() != "FX" ? 1.5f : 5.0f;      // abierto = hundido
+            const float depth = down || b.getButtonText() == "<<" ? 1.5f : 5.0f;      // abierto = hundido
             const auto base = b.getLocalBounds().toFloat().reduced (2).withTrimmedBottom (5).withTrimmedRight (2);
             const juce::Colour face = juce::Colour (t.panel).brighter (over ? 0.25f : 0.1f);
             g.setColour (juce::Colours::black.withAlpha (0.4f));
@@ -873,7 +907,7 @@ public:
         const int v = juce::roundToInt (s.getValue());
         g.setColour (juce::Colour (0xfff6f4ee));
         g.setFont (din (24.0f));
-        thick (g, (s.getName() == "oct" && v > 0 ? "+" : "") + juce::String (v),
+        thick (g, (s.getName().endsWith ("oct") && v > 0 ? "+" : "") + juce::String (v),
                r.withTrimmedRight (12.0f), juce::Justification::centred);
         g.setColour (tintOf (s, juce::Colour (t.accent)));
         const float ax = r.getRight() - 9, cy = r.getCentreY();
@@ -1226,13 +1260,15 @@ public:
         const juce::Rectangle<float> distBox (650, 266, 110, 92);
         screenBox (g, distBox);
         const int type = juce::roundToInt (value ("type"));
-        juce::Path shapeLine;
+        juce::Path shapeLine;              // la onda corre y crece con el sonido
+        const float run = (float) (juce::Time::getMillisecondCounter() % 100000) * (0.004f + 0.004f * energy);
+        const float level = 0.8f + 0.2f * energy;
         for (int i = 0; i <= 100; ++i)
         {
-            const float in = (float) i / 50.0f - 1.0f;
+            const float in = std::sin ((float) i / 100.0f * 2.0f * juce::MathConstants<float>::twoPi - run);
             const float out = juce::jlimit (-1.0f, 1.0f, bob::distort (in, type, value ("drive")));
             const float x = distBox.getX() + 5 + (float) i / 100.0f * (distBox.getWidth() - 10);
-            const float y = distBox.getCentreY() - out * 36.0f;
+            const float y = distBox.getCentreY() - out * 38.0f * level;
             if (i == 0) shapeLine.startNewSubPath (x, y); else shapeLine.lineTo (x, y);
         }
         g.setColour (sectionColour (3)); g.strokePath (shapeLine, juce::PathStrokeType (2.4f));
@@ -1292,8 +1328,12 @@ private:
     {
         const juce::Colour ink (look.t.ink);
         const float t = (float) juce::Time::getMillisecondCounter() * 0.011f;
-        y -= std::abs (std::sin (t)) * 4.0f * amount * (0.4f + energy);
-        const float arm = 14.0f * amount, eye = 1.5f + 2.0f * amount;
+        const float move = t * 0.6f + x * 0.07f;
+        y -= std::abs (std::sin (move)) * (3.0f + 5.0f * amount * (0.4f + energy));
+        x += std::sin (move) * 2.5f;
+        const bool blink = (juce::Time::getMillisecondCounter() + (juce::uint32) x * 37) % 2600 < 130;
+        const float arm = 14.0f * juce::jmax (amount, 0.5f + 0.5f * std::sin (move * 2.0f)),
+                    eye = blink ? 0.7f : 1.8f + 2.0f * amount;
         g.setColour (ink);
         sketch (g, { { x, y - 9 }, { x + 3 * amount, y - 14 } }, 1.6f);
         sketchBox (g, { x - 10, y - 9, 20, 14 }, 1.8f);
@@ -1355,7 +1395,18 @@ private:
     // marciano con antenas: la boca crece con el efecto
     void alien (juce::Graphics& g, float x, float y, float amount, juce::Colour colour)
     {
-        y -= std::abs (std::sin (clock() * 2.0f)) * 5.0f * amount * (0.4f + energy);
+        const float move = clock() * 1.8f + x;
+        y -= std::abs (std::sin (move)) * (4.0f + 6.0f * amount * (0.4f + energy));
+        x += std::sin (move) * 3.0f;
+        const juce::Graphics::ScopedSaveState save (g);
+        g.addTransform (juce::AffineTransform::rotation (0.14f * std::sin (move), x, y));
+        g.setColour (colour);                                        // bracitos que saludan
+        for (float side : { -1.0f, 1.0f })
+        {
+            const float hy = y + 2 - 12.0f * std::sin (move * 2.0f + side * 1.6f);
+            g.drawLine (x + side * 14, y + 2, x + side * 25, hy, 3.0f);
+            g.fillEllipse (x + side * 25 - 3, hy - 3, 6, 6);
+        }
         g.setColour (juce::Colour (look.t.ink));
         sketch (g, { { x - 6, y - 12 }, { x - 11, y - 23 } }, 1.8f);
         sketch (g, { { x + 6, y - 12 }, { x + 11, y - 23 } }, 1.8f);
@@ -1528,6 +1579,198 @@ bool importPreset (const juce::File& file)
     bob::setPresetGenre (target, bob::genreOfPreset (target));
     return true;
 }
+
+// Capa 3: onda que corre, cuatro controles de colores, robots, cohetes y naves
+class CapaPage : public juce::Component
+{
+public:
+    CapaPage (BobBass& p, Look& l) : proc (p), look (l)
+    {
+        setOpaque (true);
+        power.setBounds (46, 32, 32, 32);
+        addAndMakeVisible (power);
+        powerAttach = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (p.apvts, "layerOn", power);
+        const char* ids[4] = { "lwave", "loct", "lwidth", "lvol" };
+        const juce::Rectangle<int> at[4] = { { 313, 102, 90, 90 }, { 432, 124, 66, 46 }, { 523, 102, 90, 90 }, { 633, 102, 90, 90 } };
+        for (int i = 0; i < 4; ++i)
+        {
+            auto& s = sliders[(size_t) i];
+            s.setName (ids[i]);
+            s.setSliderStyle (juce::Slider::RotaryVerticalDrag);
+            s.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
+            s.setRotaryParameters (juce::MathConstants<float>::pi * 1.25f, juce::MathConstants<float>::pi * 2.75f, true);
+            if (i == 1) { s.setComponentID ("box"); s.setMouseDragSensitivity (100); }
+            s.setBounds (at[i]);
+            addAndMakeVisible (s);
+            attach[(size_t) i] = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (p.apvts, ids[i], s);
+        }
+        for (int i = 0; i < 2; ++i)
+        {
+            auto& r = readouts[(size_t) i];
+            r.connect (sliders[(size_t) (i + 2)], Readout::percent);
+            r.setBounds (i == 0 ? 538 : 648, 224, 60, 22);
+            addAndMakeVisible (r);
+        }
+        colourControls();
+    }
+
+    void setEnergy (float e) { energy = e; }
+
+    void colourControls()
+    {
+        const juce::uint32 tints[4] = { 0, 1, 2, 3 };
+        for (int i = 0; i < 4; ++i)
+            sliders[(size_t) i].getProperties().set ("tint", (juce::int64) colour ((int) tints[i]).getARGB());
+        power.getProperties().set ("tint", (juce::int64) colour (1).getARGB());
+        for (auto& r : readouts)
+            r.setColour (juce::Label::textColourId, juce::Colour (look.t.ink));
+        repaint();
+    }
+
+    void paint (juce::Graphics& g) override
+    {
+        const juce::Colour ink (look.t.ink), black (0xff0b0b0f);
+        const float t = (float) (juce::Time::getMillisecondCounter() % 1000000) * 0.001f;
+        g.fillAll (juce::Colour (look.t.bg).darker (0.15f));
+        if (! isLight())
+            starfield (g, 776, 376, 260, t * 3.0f);
+        g.setColour (colour (4));
+        sketchBox (g, { 28, 18, 720, 338 }, 2.6f);
+
+        float x = 92.0f;                                   // titulo de colores que ondula
+        const juce::String title ("CAPA 3  -  BRILLO Y ANCHO");
+        for (int i = 0; i < title.length(); ++i)
+        {
+            const auto letter = title.substring (i, i + 1);
+            if (letter == " ") { x += 9.0f; continue; }
+            const auto font = din (36.0f);
+            juce::GlyphArrangement glyph;
+            glyph.addLineOfText (font, letter, x, 62.0f + 3.0f * std::sin (t * 4.0f + (float) i * 0.6f));
+            juce::Path outline;
+            glyph.createPath (outline);
+            g.setColour (black);
+            g.strokePath (outline, juce::PathStrokeType (6.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+            g.setColour (colour (i % 6));
+            g.fillPath (outline);
+            x += glyph.getBoundingBox (0, -1, true).getWidth() + 2.0f;
+        }
+
+        const juce::Rectangle<float> wave (48, 84, 240, 130);
+        g.setColour (juce::Colour (0xff08090b)); g.fillRect (wave);
+        g.setColour (ink); sketchBox (g, wave, 1.6f);
+        const float shape = value ("lwave"), size = 34.0f + 20.0f * energy;
+        juce::Path line;
+        for (int i = 0; i <= 220; ++i)
+        {
+            const double ph = (double) i / 73.0 + (double) t * (0.7 + 0.8 * energy);
+            const float y = wave.getCentreY() - bob::layerShape (ph - std::floor (ph), shape, 0.0) * size;
+            if (i == 0) line.startNewSubPath (58.0f, y); else line.lineTo (58.0f + (float) i, y);
+        }
+        g.setColour (colour (5));
+        g.strokePath (line, juce::PathStrokeType (3.0f));
+
+        g.setFont (din (18.0f));
+        g.setColour (ink);
+        thick (g, "SINE  /  TRIANGLE  /  SAW", juce::Rectangle<int> (48, 222, 240, 22), juce::Justification::centred);
+        const char* names[4] = { "ONDA", "OCT", "ANCHO", "VOLUMEN" };
+        const int centres[4] = { 358, 465, 568, 678 };
+        g.setFont (din (24.0f));
+        for (int i = 0; i < 4; ++i)
+        {
+            g.setColour (colour (i));
+            thick (g, names[i], juce::Rectangle<int> (centres[i] - 55, 198, 110, 26), juce::Justification::centred);
+        }
+        g.setFont (din (19.0f));
+        g.setColour (ink);
+        thick (g, shape < 0.25f ? "SINE" : shape < 0.75f ? "TRIANGLE" : "SAW",
+               juce::Rectangle<int> (303, 224, 110, 22), juce::Justification::centred);
+
+        g.setFont (din (19.0f));
+        thick (g, "Abajo: tu sonido de siempre.   Arriba y a los lados: la capa nueva.",
+               juce::Rectangle<int> (150, 290, 476, 22), juce::Justification::centred);
+        const bool on = value ("layerOn") > 0.5f;
+        g.setColour (colour (on ? 3 : 1));
+        thick (g, on ? "CAPA ENCENDIDA" : "CAPA APAGADA: toca el boton de arriba",
+               juce::Rectangle<int> (150, 318, 476, 22), juce::Justification::centred);
+
+        // cohetes y naves que cruzan; mas rapidos cuando suena
+        const float speed = 1.0f + 1.5f * energy;
+        travel += (t - lastTime > 0 && t - lastTime < 0.5f ? t - lastTime : 0.0f) * speed;
+        lastTime = t;
+        auto fly = [&] (int kind, float y, float r, int tint, float pace, float offset, bool leftwards)
+        {
+            float at = std::fmod (travel * pace + offset, 860.0f) - 40.0f;
+            if (leftwards) at = 776.0f - at;
+            juce::Graphics::ScopedSaveState save (g);
+            if (kind == 2)     // el cohete apunta hacia donde va
+                g.addTransform (juce::AffineTransform::rotation (juce::MathConstants<float>::halfPi * (leftwards ? -0.8f : 0.8f), at, y));
+            toy (g, kind, at, y, r, colour (tint), energy, black);
+        };
+        fly (3, 10.0f, 11.0f, 0, 60.0f, 100.0f, false);    // nave arriba
+        fly (2, 268.0f, 12.0f, 2, 85.0f, 0.0f, false);     // cohete
+        fly (3, 268.0f, 10.0f, 5, 55.0f, 450.0f, false);
+        fly (2, 364.0f, 11.0f, 3, 70.0f, 300.0f, true);
+        fly (4, 366.0f, 10.0f, 1, 120.0f, 600.0f, true);   // cometa
+
+        toy (g, 1, 718.0f, 52.0f, 11.0f, colour (2), energy, black);    // planeta
+        toy (g, 0, 682.0f, 40.0f, 8.0f, colour (1), energy, black);
+        toy (g, 0, 300.0f, 110.0f, 7.0f, colour (3), energy, black);
+        toy (g, 5, 428.0f, 100.0f, 9.0f, colour (4), energy, black);
+        toy (g, 0, 508.0f, 244.0f, 6.0f, colour (0), energy, black);
+
+        robot (g, 96.0f, 300.0f, colour (0), 0.0f);
+        robot (g, 682.0f, 300.0f, colour (5), 1.9f);
+    }
+
+private:
+    bool isLight() const { return juce::Colour (look.t.bg).getBrightness() > 0.8f; }
+    juce::Colour colour (int i) const
+    {
+        // celeste, amarillo, naranja, rojo, morado, rosado
+        const juce::uint32 bright[6] = { 0xff40c8ff, 0xffffd21f, 0xffff8c28, 0xffff4646, 0xffaa6eff, 0xffff69b4 };
+        const juce::uint32 dark[6]   = { 0xff007fb0, 0xffb98200, 0xffd65000, 0xffc4000c, 0xff6a2fc0, 0xffc4307a };
+        return juce::Colour (isLight() ? dark[i] : bright[i]);
+    }
+    float value (const char* id) const { return proc.apvts.getRawParameterValue (id)->load(); }
+
+    void robot (juce::Graphics& g, float cx, float cy, juce::Colour body, float phase)
+    {
+        const juce::Colour white (0xfff6f4ee), black (0xff0b0b0f);
+        const juce::uint32 now = juce::Time::getMillisecondCounter();
+        const float t = (float) (now % 1000000) * 0.007f + phase;
+        cy -= std::abs (std::sin (t)) * (7.0f + 8.0f * energy);
+        cx += std::sin (t * 0.5f) * 8.0f;
+        const float tip = cx + 6.0f * std::sin (t + 1.0f);
+        g.setColour (white); g.drawLine (cx, cy - 18, tip, cy - 31, 2.4f);
+        g.setColour (colour (1)); g.fillEllipse (tip - 5, cy - 38, 10, 10);
+        for (float side : { -1.0f, 1.0f })
+        {
+            const float hx = cx + side * 31, hy = cy + 22 - 22.0f * std::sin (t + (side < 0 ? 0.0f : 3.14f));
+            const float fx = cx + side * 7;
+            g.setColour (white);
+            g.drawLine (cx + side * 12, cy + 22, hx, hy, 4.0f);
+            g.drawLine (fx, cy + 34, fx + side * 4.0f * juce::jmax (0.0f, std::sin (t + side)), cy + 45, 4.0f);
+            g.setColour (body); g.fillEllipse (hx - 4, hy - 4, 8, 8);
+        }
+        g.setColour (white); g.fillRoundedRectangle (cx - 20, cy - 18, 40, 32, 3);
+        g.setColour (black); g.drawRoundedRectangle (cx - 20, cy - 18, 40, 32, 3, 2);
+        const bool blink = (now + (juce::uint32) (phase * 700)) % 2500 < 130;
+        for (float x : { -11.0f, 3.0f }) g.fillRect (cx + x, cy - (blink ? 5.0f : 9.0f), 8.0f, blink ? 1.5f : 8.0f);
+        g.fillRect (cx - 8, cy + 3, 16.0f, 2.0f + 6.0f * juce::jmax (energy, 0.5f * std::abs (std::sin (t * 2))));
+        g.setColour (body); g.fillRoundedRectangle (cx - 12, cy + 17, 24, 18, 3);
+        g.setColour (black); g.drawRoundedRectangle (cx - 12, cy + 17, 24, 18, 3, 2);
+    }
+
+    BobBass& proc;
+    Look& look;
+    float energy = 0, travel = 0, lastTime = 0;
+    juce::ToggleButton power;
+    std::array<juce::Slider, 4> sliders;
+    std::array<Readout, 2> readouts;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> powerAttach;
+    std::array<std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment>, 4> attach;
+};
+
 
 class Browser : public juce::Component, private juce::ListBoxModel, private juce::KeyListener, public juce::FileDragAndDropTarget
 {
@@ -1704,7 +1947,7 @@ private:
         bubbleText (g, genreOf (id), (float) w - 212, (float) h * 0.5f, 23.0f, juce::Colour (genreColours[genre]));
         {   // el robot baila con el sonido
             juce::Graphics::ScopedSaveState save (g);
-            const float e = (level ? level() : 0.0f) * (current ? 1.0f : 0.55f);
+            const float e = 0.3f + 0.7f * (level ? level() : 0.0f) * (current ? 1.0f : 0.55f);
             const float x = (float) w - 36, y = (float) h * 0.5f, beat = now() * 14.0f + (float) row;
             g.addTransform (juce::AffineTransform::rotation (0.25f * e * std::sin (beat), x, y)
                                 .translated (0, -5.0f * e * std::abs (std::sin (beat))));
@@ -1828,6 +2071,7 @@ public:
     Panel (BobBass& p, std::function<void()> resizeWindow)
         : proc (p), onResize (std::move (resizeWindow)), screen (p, look),
           fxPage (p, look, *this),
+          capaPage (p, look),
           browser (p, look),
           keyboard (p.keys, juce::MidiKeyboardComponent::horizontalKeyboard)
     {
@@ -1866,6 +2110,7 @@ public:
         addChildComponent (saveOk);
         presets.setComponentID ("preset");
         fxButton.setComponentID ("fx");
+        capaButton.setComponentID ("fx");
 
         presets.onClick = [this] { if (browser.isVisible()) browser.setVisible (false); else openBrowser(); };
         browser.onClose = [this] { browser.setVisible (false); };
@@ -1876,7 +2121,7 @@ public:
         browser.level = [this] { return screen.energy(); };
         setWantsKeyboardFocus (true);
         keyboard.setKeyPressBaseOctave (3);      // letras A S D F... tocan en la zona de bajo
-        for (auto* c : std::initializer_list<juce::Button*> { &prev, &next, &fxButton, &themeButton, &sizeButton, &presets })
+        for (auto* c : std::initializer_list<juce::Button*> { &prev, &next, &fxButton, &capaButton, &themeButton, &sizeButton, &presets })
         {
             c->setWantsKeyboardFocus (false);
             c->setMouseClickGrabsKeyboardFocus (false);
@@ -1912,9 +2157,17 @@ public:
         {
             fxPage.setVisible (! fxPage.isVisible());
             fxButton.setButtonText (fxPage.isVisible() ? "<<" : "FX");
-            if (fxPage.isVisible()) { browser.setVisible (false); fxPage.toFront (false); }
+            if (fxPage.isVisible()) { browser.setVisible (false); closeCapa(); fxPage.toFront (false); }
         };
         addChildComponent (fxPage);
+        addAndMakeVisible (capaButton);
+        capaButton.onClick = [this]
+        {
+            capaPage.setVisible (! capaPage.isVisible());
+            capaButton.setButtonText (capaPage.isVisible() ? "<<" : "CAPA");
+            if (capaPage.isVisible()) { browser.setVisible (false); closeFx(); capaPage.toFront (false); }
+        };
+        addChildComponent (capaPage);
         setSize (800, 500);
         refresh();
     }
@@ -1942,6 +2195,7 @@ public:
             browser.repaint();
         }
         if (fxPage.isVisible()) { fxPage.setEnergy (screen.energy()); fxPage.repaint(); }
+        if (capaPage.isVisible()) { capaPage.setEnergy (screen.energy()); capaPage.repaint(); }
         int note = proc.lastNote.load();
         if (note >= 0 && ! proc.keys.isNoteOnForChannels (0xffff, note))
             note = -1;
@@ -1950,8 +2204,8 @@ public:
             look.note = note;
             repaint();
         }
-        for (auto r : { juce::Rectangle<int> (214, 135, 56, 130), juce::Rectangle<int> (530, 135, 56, 130),
-                        juce::Rectangle<int> (570, 330, 115, 104) })
+        for (auto r : { juce::Rectangle<int> (196, 126, 92, 140), juce::Rectangle<int> (512, 126, 92, 142),
+                        juce::Rectangle<int> (556, 318, 138, 122) })
             repaint (r);
         for (const auto& p : mainToys)
             repaint ((int) p[0] - 34, (int) p[1] - 34, 68, 68);
@@ -1962,6 +2216,7 @@ public:
     {
         look.apply (themes[proc.theme]);
         fxPage.colourControls();
+        capaPage.colourControls();
         for (auto& r : readouts)
             r.setColour (juce::Label::textColourId, juce::Colour (look.t.ink));
         browser.applyColours();
@@ -1978,10 +2233,10 @@ public:
 
     void resized() override
     {
-        prev.setBounds (233, 16, 30, 30);
-        presets.setBounds (265, 16, 256, 30);
-        nameBox.setBounds (265, 16, 172, 30);
-        saveOk.setBounds (440, 16, 81, 30);
+        prev.setBounds (296, 16, 28, 30);
+        presets.setBounds (326, 16, 195, 30);
+        nameBox.setBounds (326, 16, 128, 30);
+        saveOk.setBounds (456, 16, 65, 30);
         next.setBounds (523, 16, 30, 30);
         saveButton.setBounds (557, 16, 60, 30);
         themeButton.setBounds (622, 16, 86, 30);
@@ -2001,6 +2256,8 @@ public:
         knobs[13].setBounds (728, 58, 52, 52);       // gain
         fxButton.setBounds (174, 8, 56, 45);
         fxPage.setBounds (12, 58, 776, 376);
+        capaButton.setBounds (232, 8, 62, 45);
+        capaPage.setBounds (12, 58, 776, 376);
         browser.setBounds (12, 58, 776, 376);
         readouts[0].setBounds (105, 308, 62, 22);     // punch
         readouts[1].setBounds (633, 308, 62, 22);     // grosor
@@ -2058,9 +2315,18 @@ public:
             }
         }
         const juce::Colour body (look.t.panel);
-        drawAntennaBot (g, 242.0f, 160.0f - 7.0f * e, e, ink, body, fun ? green : accent);
-        drawBoxBot     (g, 558.0f, 160.0f - 7.0f * e, e, ink, body, fun ? blue : accent2);
-        drawBassBot    (g, 612.0f, 348.0f - 4.0f * e, e, ink, body, fun ? red : accent);
+        auto dance = [&] (float cx, float feet, float phase, auto&& draw)
+        {
+            juce::Graphics::ScopedSaveState save (g);
+            const float t = (float) (juce::Time::getMillisecondCounter() % 1000000) * 0.007f + phase;
+            const float hop = std::abs (std::sin (t)) * (2.5f + 7.0f * e);
+            g.addTransform (juce::AffineTransform::rotation (std::sin (t) * (0.07f + 0.08f * e), cx, feet).translated (0, -hop));
+            // los brazos suben y bajan aunque no haya sonido
+            draw (juce::jlimit (0.0f, 1.0f, e + 0.35f * (0.5f + 0.5f * std::sin (t * 2.0f))));
+        };
+        dance (242.0f, 252.0f, 0.0f, [&] (float m) { drawAntennaBot (g, 242.0f, 160.0f - 3.0f * e, m, ink, body, fun ? green : accent); });
+        dance (558.0f, 255.0f, 2.1f, [&] (float m) { drawBoxBot     (g, 558.0f, 160.0f - 3.0f * e, m, ink, body, fun ? blue : accent2); });
+        dance (612.0f, 427.0f, 4.2f, [&] (float m) { drawBassBot    (g, 612.0f, 348.0f - 2.0f * e, m, ink, body, fun ? red : accent); });
 
         {   // titulo con letras burbuja, un color por tema
             const juce::String name (look.t.name);
@@ -2200,7 +2466,8 @@ private:
     static void eye (juce::Graphics& g, float x, float y, float r, float e, juce::Colour glow)
     {
         g.setColour (juce::Colour (0xff08090b)); g.fillEllipse (x - r, y - r, 2 * r, 2 * r);
-        const float p = r * (0.35f + 0.5f * e);
+        const bool blink = (juce::Time::getMillisecondCounter() + (juce::uint32) x) % 2800 < 130;   // parpadeo
+        const float p = blink ? r * 0.08f : r * (0.35f + 0.5f * e);
         g.setColour (glow);                      g.fillEllipse (x - p, y - p, 2 * p, 2 * p);
     }
 
@@ -2282,10 +2549,13 @@ private:
         if (presets.getButtonText() != name) presets.setButtonText (name);
     }
 
+    void closeFx()   { fxPage.setVisible (false);   fxButton.setButtonText ("FX"); }
+    void closeCapa() { capaPage.setVisible (false); capaButton.setButtonText ("CAPA"); }
+
     void openBrowser()
     {
-        fxPage.setVisible (false);
-        fxButton.setButtonText ("FX");
+        closeFx();
+        closeCapa();
         browser.open();
     }
 
@@ -2337,8 +2607,9 @@ private:
     Look look;
     Screen screen;
     FxPage fxPage;
+    CapaPage capaPage;
     Browser browser;
-    juce::TextButton fxButton { "FX" };
+    juce::TextButton fxButton { "FX" }, capaButton { "CAPA" };
     std::array<juce::Slider, 14> knobs;
     std::array<std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment>, 14> attach;
     juce::TextButton presets;

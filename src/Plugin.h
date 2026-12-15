@@ -5,13 +5,14 @@
 #include "Fx.h"
 #include "ClassicFx.h"
 #include "Genre.h"
+#include "Layer.h"
 
 class BobBass : public juce::AudioProcessor
 {
 public:
     BobBass();
     void prepareToPlay (double rate, int) override { engine.prepare (rate); fx.prepare (rate); master.prepare (rate);
-                                             classicEngine.prepare (rate); classicFx.prepare (rate); }
+                                             classicEngine.prepare (rate); classicFx.prepare (rate); layer.prepare (rate); }
     void releaseResources() override {}
     bool isBusesLayoutSupported (const BusesLayout& l) const override
     { return l.getMainOutputChannelSet() == juce::AudioChannelSet::stereo(); }
@@ -58,6 +59,9 @@ private:
     void applyState (const juce::ValueTree& state);
     // los presets creados antes del sonido nuevo suenan con el motor de entonces
     static bool isClassic (const juce::ValueTree& state, const juce::String& id);
+    bob::Layer layer;                                    // capa 3
+    std::vector<float> layerLeft, layerRight;
+    std::atomic<float>* layerRaw[5] = {};
     bobc::Engine classicEngine;
     bobc::Fx classicFx;
     std::atomic<float>* classicMode = nullptr;

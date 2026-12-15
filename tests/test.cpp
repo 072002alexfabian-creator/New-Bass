@@ -108,6 +108,68 @@ int main()
         juce::FileOutputStream out2 (f2);
         juce::PNGImageFormat().writeImageToStream (e->createComponentSnapshot (e->getLocalBounds()), out2);
     }
+    {   // capa 3: apagada en los originales, encendida en los 3 nuevos, y captura de la pagina
+        for (int i = 0; i < bob::numPresets; ++i)
+        {
+            p.loadFactory (i);
+            if ((p.apvts.getParameter ("layerOn")->getValue() > 0.5f) != (bob::presets[i].layer.volume > 0)) ++bad;
+        }
+        auto render = [&] (bool on)
+        {
+            p.apvts.getParameter ("layerOn")->setValueNotifyingHost (on ? 1.0f : 0.0f);
+            p.prepareToPlay (48000, 512);
+            std::vector<float> x;
+            for (int block = 0; block < 300; ++block)
+            {
+                juce::MidiBuffer mm;
+                if (block == 0)  mm.addEvent (juce::MidiMessage::noteOn (1, 36, 0.9f), 0);
+                if (block == 60) mm.addEvent (juce::MidiMessage::noteOff (1, 36), 0);
+                p.processBlock (b, mm);
+                for (int s = 0; s < 512; ++s) { x.push_back (b.getSample (0, s)); x.push_back (b.getSample (1, s)); }
+            }
+            return x;
+        };
+        for (int i = bob::numPresets - 3; i < bob::numPresets; ++i)
+        {
+            p.loadFactory (i);
+            const auto with = render (true), without = render (false);
+            double a = 0, o = 0, wide = 0, peak = 0; float end = 0;
+            for (size_t s = 0; s < with.size(); s += 2)
+            {
+                const double d = with[s] - without[s];
+                a += d * d; o += (double) without[s] * without[s];
+                wide += std::pow (with[s] - with[s + 1], 2.0);
+                peak = juce::jmax (peak, (double) std::abs (with[s]));
+                if (s > with.size() - 1000) end = juce::jmax (end, std::abs (with[s]));
+            }
+            auto bright = [] (const std::vector<float>& x)     // energia arriba de ~250 Hz
+            {
+                double low = 0, low2 = 0, sum = 0;
+                for (size_t s = 0; s < x.size(); s += 2)
+                {
+                    low += (x[s] - low) * 0.0322; const double h = x[s] - low;
+                    low2 += (h - low2) * 0.0322;  sum += (h - low2) * (h - low2);
+                }
+                return sum;
+            };
+            double basePeak = 0; for (float v : without) basePeak = juce::jmax (basePeak, (double) std::abs (v));
+            std::printf ("brillo +%.1f dB  pico sin capa %.2f\n", 10 * std::log10 (bright (with) / bright (without)), basePeak);
+            std::printf ("capa %-22s capa/base %.1f dB  ancho %.3f  pico %.2f  cola %.5f\n", bob::presets[i].name,
+                         10 * std::log10 (a / o), std::sqrt (wide / (with.size() / 2)), peak, end);
+            if (a <= 0 || end > 0.001f || peak > 1.0) ++bad;
+        }
+        p.loadFactory (bob::numPresets - 3);
+        p.theme = 1; p.zoom = 100; p.level = 0.6f;
+        e.reset (p.createEditor());
+        for (auto* c : e->getChildComponent (0)->getChildren())
+            if (auto* btn = dynamic_cast<juce::TextButton*> (c))
+                if (btn->getButtonText() == "CAPA") btn->onClick();
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (300);
+        juce::File f ("/tmp/bob_capa.png"); f.deleteFile();
+        juce::FileOutputStream out (f);
+        juce::PNGImageFormat().writeImageToStream (e->createComponentSnapshot (e->getLocalBounds()), out);
+        p.loadFactory (0);
+    }
     // pegada y ancho al maximo: sin picos fuera de rango y en mono igual que antes
     for (auto id : { "bounce", "width", "sub" }) p.apvts.getParameter (id)->setValueNotifyingHost (1.0f);
     p.prepareToPlay (48000, 512);
@@ -139,7 +201,7 @@ int main()
     {   // ventana de presets
         p.theme = 0;
         BobBass::setInList ("favoritos.txt", "Deep - Sotano", true);
-        if (BobBass::presetList().size() != 35) ++bad;
+        if (BobBass::presetList().size() != 38) ++bad;
         p.loadFactory (0);
         e.reset (p.createEditor());
         for (auto* c : e->getChildComponent (0)->getChildren())
@@ -167,18 +229,18 @@ int main()
                     c->setVisible (true);
                     list->selectRow (0);                 // borrar el archivo y restaurar
                     list->keyPressed (juce::KeyPress (juce::KeyPress::deleteKey));
-                    if (BobBass::presetFile (BobBass::factoryId (0)).exists() || BobBass::presetList().size() != 34) ++bad;
+                    if (BobBass::presetFile (BobBass::factoryId (0)).exists() || BobBass::presetList().size() != 37) ++bad;
                     p.installPresets (false);            // abrir de nuevo no lo resucita
-                    if (BobBass::presetList().size() != 34) ++bad;
+                    if (BobBass::presetList().size() != 37) ++bad;
                     p.installPresets (true);
-                    if (BobBass::presetList().size() != 35) ++bad;
+                    if (BobBass::presetList().size() != 38) ++bad;
                 }
         // mover un archivo a una carpeta propia no lo duplica al restaurar
         const auto moved = BobBass::presetRoot().getChildFile ("Favoritos/Tube - Cobre.xml");
         moved.getParentDirectory().createDirectory();
         BobBass::presetFile ("Tube/Tube - Cobre").moveFileTo (moved);
         p.installPresets (true);
-        if (BobBass::presetList().size() != 35 || ! p.loadUserPreset ("Favoritos/Tube - Cobre")) ++bad;
+        if (BobBass::presetList().size() != 38 || ! p.loadUserPreset ("Favoritos/Tube - Cobre")) ++bad;
         std::printf ("carpeta: %s (%d)\n", BobBass::presetRoot().getFullPathName().toRawUTF8(), BobBass::presetList().size());
     }
     {   // energia del sub (31-62 Hz) frente a los graves (62-250 Hz), y corte del HP
