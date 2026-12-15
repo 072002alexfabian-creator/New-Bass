@@ -63,7 +63,6 @@ private:
     bob::Layer layer;                                    // capa 3
     std::vector<float> layerLeft, layerRight, deepBuffer;
     float deepNow = 0, baseNow = 1;
-    float mudBand[2] = {}, mudLow[2] = {}, deepLows[2] = {};          // filtro que despeja 200 Hz al usar MAS SUB
     std::atomic<float>* layerRaw[9] = {};
     bobc::Engine classicEngine;
     bobc::Fx classicFx;

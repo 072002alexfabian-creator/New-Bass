@@ -423,15 +423,12 @@ void BobBass::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer& 
         fx.process (l, r, n, e);
         master.process (l, r, subBuffer.data(), n, p.hp, p.lp);
     }
-    {   // MAS SUB y SOLO CAPA; en cero / apagados no tocan nada
+    {   // MAS SUB y SOLO; el bajo conserva su volumen y el sub se suma debajo
         float deepTarget = layerRaw[6]->load() > 0.5f && ! (soloL && ! soloS) ? layerRaw[5]->load() : 0.0f;
         if (p.hp > 25.0f) deepTarget /= 1.0f + std::pow (p.hp / 40.0f, 4.0f);     // el HP tambien lo cierra
         const float baseTarget = (soloL || soloS) ? 0.0f : 1.0f;
         const double rate = juce::jmax (8000.0, getSampleRate());
         const float smooth = (float) (1.0 - std::exp (-1.0 / (0.01 * rate)));
-        const float g = (float) std::tan (juce::MathConstants<double>::pi * 200.0 / rate), damp = 1.25f;
-        const float a1 = 1.0f / (1.0f + g * (g + damp)), a2 = g * a1, a3 = g * a2;
-        const float low = (float) (1.0 - std::exp (-juce::MathConstants<double>::twoPi * 80.0 / rate));
         if (deepTarget > 0 || deepNow > 1.0e-5f || baseTarget < 1.0f || baseNow < 0.9999f)
         {
             float* out[2] = { l, r };
@@ -439,21 +436,12 @@ void BobBass::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer& 
             {
                 deepNow += (deepTarget - deepNow) * smooth;
                 baseNow += (baseTarget - baseNow) * smooth;
-                const float sub = deepBuffer[(size_t) i] * deepNow * 0.65f;       // no depende de SOLO
+                const float sub = deepBuffer[(size_t) i] * deepNow * 0.75f;       // al 100%: tono de -2.5 dB
                 for (int c = 0; c < 2; ++c)
-                {
-                    const float x = out[c][i], v3 = x - mudLow[c];
-                    const float v1 = a1 * mudBand[c] + a2 * v3, v2 = mudLow[c] + a2 * mudBand[c] + a3 * v3;
-                    mudBand[c] = 2.0f * v1 - mudBand[c];
-                    mudLow[c] = 2.0f * v2 - mudLow[c];
-                    const float clear = x - 0.4f * deepNow * damp * v1;           // menos 200 Hz: sin bola
-                    deepLows[c] += (clear - deepLows[c]) * low;                   // lo grave del bajo se respeta,
-                    const float room = clear - 0.5f * deepNow * (clear - deepLows[c]);   // baja lo de arriba
-                    out[c][i] = room * (1.0f - 0.15f * deepNow) * baseNow + sub;
-                }
+                    out[c][i] = out[c][i] * baseNow + sub;
             }
         }
-        else { deepNow = 0; baseNow = 1; mudBand[0] = mudBand[1] = mudLow[0] = mudLow[1] = deepLows[0] = deepLows[1] = 0; }
+        else { deepNow = 0; baseNow = 1; }
     }
     buffer.addFrom (0, 0, layerLeft.data(), n);
     buffer.addFrom (1, 0, layerRight.data(), n);
@@ -1654,21 +1642,157 @@ bool importPreset (const juce::File& file)
 }
 
 // Capa 3: onda que corre, cuatro controles de colores, robots, cohetes y naves
+// Lista de sonidos de CAPA: como la de presets del bajo (buscar, borrar, cambiar nombre, restaurar originales)
+class CapaList : public juce::Component, private juce::ListBoxModel
+{
+public:
+    std::function<void (const juce::File&, bool)> onPick;     // archivo, cerrar la lista
+    std::function<void()> onRestore, onClose, onChanged;
+
+    CapaList (Look& l) : look (l)
+    {
+        search.setTextToShowWhenEmpty ("Search", juce::Colours::grey);
+        search.onTextChange = [this] { if (! renaming.exists()) refresh(); };
+        search.onReturnKey = [this] { if (renaming.exists()) finishRename(); };
+        search.onEscapeKey = [this] { renaming = juce::File(); search.clear(); search.setTextToShowWhenEmpty ("Search", juce::Colours::grey); refresh(); };
+        addAndMakeVisible (search);
+        list.setModel (this);
+        list.setRowHeight (30);
+        list.setColour (juce::ListBox::backgroundColourId, juce::Colours::transparentBlack);
+        addAndMakeVisible (list);
+        for (auto* b : { &folderButton, &restoreButton, &closeButton })
+        {
+            b->setWantsKeyboardFocus (false);
+            addAndMakeVisible (*b);
+        }
+        folderButton.onClick  = [this] { folder.createDirectory(); folder.revealToUser(); };
+        restoreButton.onClick = [this] { if (onRestore) onRestore(); };
+        closeButton.onClick   = [this] { if (onClose) onClose(); };
+        setWantsKeyboardFocus (false);
+    }
+
+    void setFolder (const juce::File& f) { folder = f; reload(); }
+    void reload()
+    {
+        all = folder.findChildFiles (juce::File::findFiles, false, "*.xml");
+        all.sort();
+        refresh();
+    }
+    const juce::Array<juce::File>& files() const { return all; }
+    void setCurrent (const juce::File& f) { current = f; list.repaint(); }
+
+    void resized() override
+    {
+        search.setBounds (14, 12, getWidth() - 28, 30);
+        list.setBounds (14, 50, getWidth() - 28, getHeight() - 106);
+        const int w = (getWidth() - 28 - 16) / 3;
+        folderButton.setBounds (14, getHeight() - 46, w, 32);
+        restoreButton.setBounds (14 + w + 8, getHeight() - 46, w, 32);
+        closeButton.setBounds (14 + 2 * (w + 8), getHeight() - 46, w, 32);
+    }
+
+    void paint (juce::Graphics& g) override
+    {
+        g.fillAll (juce::Colour (look.t.bg).darker (0.25f));
+        g.setColour (juce::Colour (look.t.accent));
+        sketchBox (g, getLocalBounds().toFloat().reduced (3), 2.4f);
+        if (shown.isEmpty())
+        {
+            g.setFont (din (20.0f));
+            g.setColour (juce::Colour (look.t.ink));
+            g.drawFittedText ("No hay sonidos. Toca RESTAURAR ORIGINALES.", list.getBounds(), juce::Justification::centred, 2);
+        }
+    }
+
+private:
+    void refresh()
+    {
+        shown.clear();
+        const auto q = search.getText().trim();
+        for (const auto& f : all)
+            if (q.isEmpty() || f.getFileNameWithoutExtension().containsIgnoreCase (q)) shown.add (f);
+        list.updateContent();
+        list.repaint();
+        repaint();
+    }
+    void finishRename()
+    {
+        const auto name = juce::File::createLegalFileName (search.getText().trim());
+        const auto target = renaming.getSiblingFile (name + ".xml");
+        if (name.isNotEmpty() && ! target.exists()) renaming.moveFileTo (target);
+        renaming = juce::File();
+        search.clear();
+        search.setTextToShowWhenEmpty ("Search", juce::Colours::grey);
+        reload();
+        if (onChanged) onChanged();
+    }
+
+    int getNumRows() override { return shown.size(); }
+    void paintListBoxItem (int row, juce::Graphics& g, int w, int h, bool selected) override
+    {
+        if (! juce::isPositiveAndBelow (row, shown.size())) return;
+        const bool isCurrent = shown[row] == current;
+        if (selected || isCurrent)
+        {
+            g.setColour (juce::Colour (look.t.accent).withAlpha (isCurrent ? 0.35f : 0.2f));
+            g.fillRoundedRectangle (2.0f, 1.0f, (float) w - 4, (float) h - 2, 5.0f);
+        }
+        g.setFont (din (21.0f));
+        g.setColour (juce::Colour (look.t.ink));
+        g.drawText (shown[row].getFileNameWithoutExtension(), 12, 0, w - 24, h, juce::Justification::centredLeft);
+    }
+    void listBoxItemClicked (int row, const juce::MouseEvent& e) override
+    {
+        if (! juce::isPositiveAndBelow (row, shown.size())) return;
+        const auto file = shown[row];
+        if (! e.mods.isPopupMenu()) { if (onPick) onPick (file, false); return; }
+        juce::PopupMenu menu;
+        menu.addItem (1, "Borrar");
+        menu.addItem (2, "Cambiar nombre");
+        menu.addSeparator();
+        menu.addItem (3, "Restaurar sonidos originales");
+        menu.showMenuAsync (juce::PopupMenu::Options(), [this, file] (int r)
+        {
+            if (r == 1) { file.deleteFile(); reload(); if (onChanged) onChanged(); }
+            if (r == 2)
+            {
+                renaming = file;
+                search.setText (file.getFileNameWithoutExtension(), false);
+                search.setTextToShowWhenEmpty ("Nuevo nombre y Enter", juce::Colours::grey);
+                search.grabKeyboardFocus();
+                search.selectAll();
+            }
+            if (r == 3 && onRestore) onRestore();
+        });
+    }
+    void listBoxItemDoubleClicked (int row, const juce::MouseEvent&) override
+    {
+        if (juce::isPositiveAndBelow (row, shown.size()) && onPick) onPick (shown[row], true);
+    }
+
+    Look& look;
+    juce::TextEditor search;
+    juce::ListBox list;
+    juce::TextButton folderButton { "ABRIR CARPETA" }, restoreButton { "RESTAURAR ORIGINALES" }, closeButton { "CERRAR" };
+    juce::File folder, current, renaming;
+    juce::Array<juce::File> all, shown;
+};
+
 class CapaPage : public juce::Component
 {
 public:
-    CapaPage (BobBass& p, Look& l) : proc (p), look (l)
+    CapaPage (BobBass& p, Look& l) : proc (p), look (l), list (l)
     {
         setOpaque (true);
         power.setBounds (44, 28, 30, 30);
-        powerSub.setBounds (44, 228, 30, 30);
+        powerSub.setBounds (44, 208, 30, 30);
         addAndMakeVisible (power);
         addAndMakeVisible (powerSub);
         powerAttach = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (p.apvts, "layerOn", power);
         powerSubAttach = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (p.apvts, "subOn", powerSub);
         const char* ids[5] = { "lwave", "loct", "lwidth", "lvol", "lsub" };
-        const juce::Rectangle<int> at[5] = { { 296, 74, 68, 68 }, { 400, 88, 60, 46 }, { 506, 74, 68, 68 },
-                                             { 616, 74, 68, 68 }, { 138, 250, 40, 40 } };
+        const juce::Rectangle<int> at[5] = { { 296, 62, 68, 68 }, { 400, 76, 60, 46 }, { 506, 62, 68, 68 },
+                                             { 616, 62, 68, 68 }, { 124, 252, 46, 46 } };
         for (int i = 0; i < 5; ++i)
         {
             auto& s = sliders[(size_t) i];
@@ -1682,7 +1806,7 @@ public:
             addAndMakeVisible (s);
             attach[(size_t) i] = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (p.apvts, ids[i], s);
         }
-        const juce::Rectangle<int> readAt[3] = { { 510, 168, 60, 22 }, { 620, 168, 60, 22 }, { 190, 273, 64, 20 } };
+        const juce::Rectangle<int> readAt[3] = { { 510, 156, 60, 20 }, { 620, 156, 60, 20 }, { 190, 272, 100, 34 } };
         for (int i = 0; i < 3; ++i)
         {
             auto& r = readouts[(size_t) i];
@@ -1690,18 +1814,37 @@ public:
             r.setBounds (readAt[i]);
             addAndMakeVisible (r);
         }
+        readouts[2].setVisible (false);                       // el porcentaje del sub se dibuja grande
 
-        ideas.setTextWhenNothingSelected ("ELIGE UN SONIDO");
-        fillIdeas();
-        ideas.setBounds (452, 28, 184, 30);
-        ideas.onChange = [this] { applyIdea (ideas.getSelectedId()); };
-        addAndMakeVisible (ideas);
+        installIdeas (false);
+        list.setFolder (ideasFolder());
+        list.onPick = [this] (const juce::File& f, bool close) { loadIdea (f); if (close) list.setVisible (false); };
+        list.onRestore = [this] { installIdeas (true); list.reload(); };
+        list.onClose = [this] { list.setVisible (false); };
+        list.onChanged = [this] { if (! current.exists()) { current = juce::File(); } };
+        list.setBounds (34, 20, 706, 302);
+        addChildComponent (list);
 
-        saveIdea.setBounds (642, 28, 88, 30);
+        for (auto* b : { &prevButton, &nextButton })
+        {
+            b->setWantsKeyboardFocus (false);
+            b->setComponentID ("small");
+            addAndMakeVisible (*b);
+        }
+        prevButton.setBounds (452, 28, 26, 30);
+        nameButton.setBounds (480, 28, 130, 30);
+        nextButton.setBounds (612, 28, 26, 30);
+        nameButton.setWantsKeyboardFocus (false);
+        addAndMakeVisible (nameButton);
+        prevButton.onClick = [this] { step (-1); };
+        nextButton.onClick = [this] { step (1); };
+        nameButton.onClick = [this] { showMenu(); };
+
+        saveIdea.setBounds (644, 28, 86, 30);
         saveIdea.setWantsKeyboardFocus (false);
         saveIdea.onClick = [this] { if (nameBox.isVisible()) storeIdea(); else askName (true); };
         addAndMakeVisible (saveIdea);
-        nameBox.setBounds (452, 28, 184, 30);
+        nameBox.setBounds (452, 28, 186, 30);
         nameBox.setTextToShowWhenEmpty ("Nombre y Enter", juce::Colours::grey);
         nameBox.onReturnKey = [this] { storeIdea(); };
         nameBox.onEscapeKey = [this] { askName (false); };
@@ -1715,31 +1858,15 @@ public:
             b->setMouseClickGrabsKeyboardFocus (false);
             addAndMakeVisible (*b);
         }
-        soloButton.setBounds (70, 180, 178, 26);
-        soloSubButton.setBounds (140, 225, 92, 21);
+        soloButton.setBounds (70, 156, 178, 24);
+        soloSubButton.setBounds (140, 206, 92, 22);
         soloButton.onClick    = [this] { proc.solo = soloButton.getToggleState(); };
         soloSubButton.onClick = [this] { proc.soloSub = soloSubButton.getToggleState(); };
         colourControls();
     }
 
-    // los sonidos guardados de CAPA van en su propia carpeta, junto a la de presets
+    // ---- sonidos de CAPA: archivos .xml en la carpeta "Capas", junto a la de presets
     static juce::File ideasFolder() { return BobBass::presetRoot().getSiblingFile ("Capas"); }
-
-    void fillIdeas()
-    {
-        ideas.clear (juce::dontSendNotification);
-        const char* names[numIdeas] = { "Default (todo en cero)", "Suave y profundo", "Brillo clasico", "Ancho gigante",
-                                        "Brillo arriba", "Sub 30-50 suave", "Sub 30-50 fuerte" };
-        for (int i = 0; i < numIdeas; ++i) ideas.addItem (names[i], i + 1);
-        files = ideasFolder().findChildFiles (juce::File::findFiles, false, "*.xml");
-        files.sort();
-        if (! files.isEmpty())
-        {
-            ideas.addSeparator();
-            ideas.addSectionHeading ("MIS SONIDOS");
-            for (int i = 0; i < files.size(); ++i) ideas.addItem (files[i].getFileNameWithoutExtension(), 100 + i);
-        }
-    }
 
     // ids en orden: onda, octava, ancho, volumen, mas sub, capa encendida, sub encendido, rango minimo, rango maximo
     static constexpr int numIds = 9;
@@ -1749,30 +1876,91 @@ public:
         return ids;
     }
 
-    void applyIdea (int id)
+    static void writeIdea (const juce::File& file, const float* v)
     {
+        juce::XmlElement xml ("CAPA");
+        for (int k = 0; k < numIds; ++k) xml.setAttribute (allIds()[k], (double) v[k]);
+        xml.writeTo (file);
+    }
+
+    // onda, octava, ancho, volumen, mas sub, rango minimo, rango maximo
+    static void installIdeas (bool restore)
+    {
+        struct Idea { const char* name; float wave, oct, width, vol, sub, lo, hi; };
+        static const Idea ideas[] = {
+            { "Default - todo en cero",       0.0f, 0, 0.00f, 0.00f, 0.00f, 30, 60 },
+            { "Sub - Puro 30-50",             0.0f, 0, 0.00f, 0.00f, 0.85f, 30, 50 },
+            { "Sub - Pecho profundo",         0.0f, 0, 0.00f, 0.00f, 1.00f, 28, 45 },
+            { "Sub - Suave 40-60",            0.0f, 0, 0.00f, 0.00f, 0.60f, 40, 60 },
+            { "Sub y cuerpo - Suave",         0.0f, 1, 0.30f, 0.45f, 0.60f, 30, 60 },
+            { "Sub y cuerpo - Pecho total",   0.7f, 0, 0.60f, 0.50f, 0.90f, 30, 55 },
+            { "Cuerpo - Triangulo calido",    0.5f, 1, 0.40f, 0.50f, 0.00f, 30, 60 },
+            { "Ancho - House",                1.0f, 1, 0.80f, 0.50f, 0.40f, 30, 60 },
+            { "Ancho - Gigante",              1.0f, 1, 1.00f, 0.60f, 0.30f, 30, 60 },
+            { "Brillo - Pluck",               0.5f, 2, 0.70f, 0.60f, 0.00f, 30, 60 },
+            { "Brillo - Aire arriba",         1.0f, 2, 0.90f, 0.40f, 0.00f, 30, 60 },
+            { "Reese - Ancho y sub",          1.0f, 1, 1.00f, 0.70f, 0.45f, 30, 60 } };
+        const auto folder = ideasFolder();
+        const auto marker = folder.getChildFile ("_originales.txt");
+        if (! restore && marker.existsAsFile()) return;
+        if (folder.createDirectory().failed()) return;
+        for (const auto& i : ideas)
+        {
+            const float v[numIds] = { i.wave, i.oct, i.width, i.vol, i.sub, i.vol > 0 ? 1.0f : 0.0f, i.sub > 0 ? 1.0f : 0.0f, i.lo, i.hi };
+            writeIdea (folder.getChildFile (juce::File::createLegalFileName (i.name) + ".xml"), v);
+        }
+        marker.replaceWithText ("ok");
+    }
+
+    void loadIdea (const juce::File& file)
+    {
+        const auto xml = juce::parseXML (file);
+        if (xml == nullptr) return;
         float v[numIds] = {};
-        v[7] = 30.0f; v[8] = 60.0f;
-        if (id >= 1 && id <= numIdeas)
-        {
-            const float table[numIdeas][5] = { { 0, 0, 0, 0, 0 }, { 0.0f, 1, 0.30f, 0.45f, 0.40f }, { 1.0f, 1, 0.50f, 0.45f, 0.0f },
-                                               { 1.0f, 1, 1.0f, 0.60f, 0.30f }, { 0.5f, 2, 0.70f, 0.65f, 0.0f },
-                                               { 0, 0, 0, 0, 0.55f }, { 0, 0, 0, 0, 0.90f } };
-            std::copy (table[id - 1], table[id - 1] + 5, v);
-            v[5] = v[3] > 0 ? 1.0f : 0.0f;
-            v[6] = v[4] > 0 ? 1.0f : 0.0f;
-        }
-        else if (juce::isPositiveAndBelow (id - 100, files.size()))
-        {
-            const auto xml = juce::parseXML (files[id - 100]);
-            if (xml == nullptr) return;
-            for (int k = 0; k < 6; ++k) v[k] = (float) xml->getDoubleAttribute (allIds()[k]);
-            v[6] = (float) xml->getDoubleAttribute ("subOn", v[4] > 0 ? 1.0 : 0.0);
-            v[7] = (float) xml->getDoubleAttribute ("slo", 30.0);
-            v[8] = (float) xml->getDoubleAttribute ("shi", 60.0);
-        }
-        else return;
+        for (int k = 0; k < 6; ++k) v[k] = (float) xml->getDoubleAttribute (allIds()[k]);
+        v[6] = (float) xml->getDoubleAttribute ("subOn", v[4] > 0 ? 1.0 : 0.0);
+        v[7] = (float) xml->getDoubleAttribute ("slo", 30.0);
+        v[8] = (float) xml->getDoubleAttribute ("shi", 60.0);
         for (int k = 0; k < numIds; ++k) setParam (allIds()[k], v[k]);
+        current = file;
+        list.setCurrent (file);
+    }
+
+    // menu desplegable: lista de sonidos + borrar, cambiar nombre, restaurar originales, abrir carpeta
+    void showMenu()
+    {
+        list.reload();
+        const auto& all = list.files();
+        juce::PopupMenu menu;
+        for (int i = 0; i < all.size(); ++i)
+            menu.addItem (100 + i, all[i].getFileNameWithoutExtension(), true, all[i] == current);
+        if (all.isEmpty()) menu.addItem (1, "(no hay sonidos)", false);
+        menu.addSeparator();
+        const bool has = current.existsAsFile();
+        menu.addItem (2, "Cambiar nombre del sonido actual", has);
+        menu.addItem (3, "Borrar sonido actual", has);
+        menu.addSeparator();
+        menu.addItem (4, "Restaurar sonidos originales");
+        menu.addItem (5, "Abrir carpeta");
+        menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (nameButton).withMinimumWidth (nameButton.getWidth()),
+                            [this, all] (int r)
+        {
+            if (r >= 100 && r - 100 < all.size()) loadIdea (all[r - 100]);
+            else if (r == 2) { renamingIdea = true; askName (true); nameBox.setText (current.getFileNameWithoutExtension(), false); nameBox.selectAll(); }
+            else if (r == 3) { current.deleteFile(); current = juce::File(); list.reload(); list.setCurrent (juce::File()); setEnergy (energy); }
+            else if (r == 4) { installIdeas (true); list.reload(); }
+            else if (r == 5) { ideasFolder().createDirectory(); ideasFolder().revealToUser(); }
+        });
+    }
+
+    void step (int dir)
+    {
+        list.reload();
+        const auto& all = list.files();
+        if (all.isEmpty()) return;
+        int i = all.indexOf (current);
+        i = i < 0 ? (dir > 0 ? 0 : all.size() - 1) : (i + dir + all.size()) % all.size();
+        loadIdea (all[i]);
     }
 
     void setParam (const char* id, float v)
@@ -1785,8 +1973,10 @@ public:
 
     void askName (bool on)
     {
+        if (! on) renamingIdea = false;
         nameBox.setVisible (on);
-        ideas.setVisible (! on);
+        for (auto* c : { (juce::Component*) &prevButton, (juce::Component*) &nameButton, (juce::Component*) &nextButton })
+            c->setVisible (! on);
         saveIdea.setButtonText (on ? "OK" : "GUARDAR");
         if (on) { nameBox.clear(); nameBox.toFront (true); nameBox.grabKeyboardFocus(); }
     }
@@ -1794,15 +1984,23 @@ public:
     void storeIdea()
     {
         const auto name = juce::File::createLegalFileName (nameBox.getText().trim());
+        const bool wasRename = renamingIdea;
         askName (false);
         if (name.isEmpty() || ideasFolder().createDirectory().failed()) return;
-        juce::XmlElement xml ("CAPA");
-        for (int k = 0; k < numIds; ++k)
-            xml.setAttribute (allIds()[k], (double) value (allIds()[k]));
+        if (wasRename && current.existsAsFile())      // cambiar nombre: no toca los valores
+        {
+            const auto target = current.getSiblingFile (name + ".xml");
+            if (! target.exists() && current.moveFileTo (target)) current = target;
+            list.reload(); list.setCurrent (current); setEnergy (energy);
+            return;
+        }
+        float v[numIds];
+        for (int k = 0; k < numIds; ++k) v[k] = value (allIds()[k]);
         const auto file = ideasFolder().getChildFile (name + ".xml");
-        if (! xml.writeTo (file)) return;
-        fillIdeas();
-        ideas.setSelectedId (100 + files.indexOf (file), juce::dontSendNotification);
+        writeIdea (file, v);
+        current = file;
+        list.reload();
+        list.setCurrent (file);
     }
 
     void setEnergy (float e)
@@ -1812,8 +2010,9 @@ public:
         for (int i = 0; i < 4; ++i) sliders[(size_t) i].setAlpha (a ? 1.0f : 0.45f);
         readouts[0].setAlpha (a ? 1.0f : 0.45f); readouts[1].setAlpha (a ? 1.0f : 0.45f);
         soloButton.setAlpha (a ? 1.0f : 0.55f);
-        sliders[4].setAlpha (s ? 1.0f : 0.45f); readouts[2].setAlpha (s ? 1.0f : 0.45f);
+        sliders[4].setAlpha (s ? 1.0f : 0.55f);
         soloSubButton.setAlpha (s ? 1.0f : 0.55f);
+        nameButton.setButtonText (current.existsAsFile() ? current.getFileNameWithoutExtension() : juce::String ("ELIGE UN SONIDO"));
     }
 
     void colourControls()
@@ -1824,20 +2023,19 @@ public:
         soloSubButton.getProperties().set ("tint", (juce::int64) colour (0).getARGB());
         power.getProperties().set ("tint", (juce::int64) colour (1).getARGB());
         powerSub.getProperties().set ("tint", (juce::int64) green().getARGB());
-        ideas.setColour (juce::ComboBox::arrowColourId, colour (1));
         for (auto& r : readouts)
             r.setColour (juce::Label::textColourId, juce::Colour (look.t.ink));
         repaint();
     }
 
     // barra del rango (20 a 240 Hz, escala logaritmica): minimo = nave, maximo = cohete
-    juce::Rectangle<float> bar() const { return { 392.0f, 254.0f, 322.0f, 22.0f }; }
+    juce::Rectangle<float> bar() const { return { 392.0f, 262.0f, 322.0f, 24.0f }; }
     float xOf (float hz) const { return bar().getX() + std::log (hz / 20.0f) / std::log (12.0f) * bar().getWidth(); }
     float hzOf (float x) const { return 20.0f * std::exp ((x - bar().getX()) / bar().getWidth() * std::log (12.0f)); }
 
     void mouseDown (const juce::MouseEvent& e) override
     {
-        if (! juce::Rectangle<float> (380, 230, 350, 56).contains (e.position)) return;
+        if (list.isVisible() || ! juce::Rectangle<float> (380, 236, 350, 60).contains (e.position)) return;
         const float lo = value ("slo"), hi = value ("shi");
         dragging = std::abs (e.position.x - xOf (lo)) <= std::abs (e.position.x - xOf (hi)) ? 0 : 1;
         if (xOf (lo) == xOf (hi)) dragging = e.position.x < xOf (lo) ? 0 : 1;
@@ -1868,9 +2066,9 @@ public:
         if (! isLight())
             starfield (g, 776, 376, 260, t * 3.0f);
         g.setColour (colour (5));
-        sketchBox (g, { 34, 20, 706, 194 }, 2.6f);
+        sketchBox (g, { 34, 20, 706, 174 }, 2.6f);
         g.setColour (colour (0));
-        sketchBox (g, { 34, 220, 706, 86 }, 2.6f);
+        sketchBox (g, { 34, 200, 706, 122 }, 2.6f);
 
         auto title = [&] (const juce::String& text, float x, float baseline)
         {
@@ -1890,13 +2088,13 @@ public:
             }
         };
         title ("CAPA 3  -  BRILLO Y ANCHO", 88.0f, 52.0f);
-        title ("SUB", 84.0f, 252.0f);
+        title ("SUB", 84.0f, 232.0f);
 
         // pantalla de la onda de la capa
-        const juce::Rectangle<float> wave (48, 70, 222, 100);
+        const juce::Rectangle<float> wave (48, 66, 222, 84);
         g.setColour (juce::Colour (0xff08090b)); g.fillRect (wave);
         g.setColour (ink); sketchBox (g, wave, 1.6f);
-        const float shape = value ("lwave"), size = 24.0f + 14.0f * energy;
+        const float shape = value ("lwave"), size = 20.0f + 12.0f * energy;
         juce::Path line;
         for (int i = 0; i <= 206; ++i)
         {
@@ -1913,22 +2111,34 @@ public:
         for (int i = 0; i < 4; ++i)
         {
             g.setColour (colour (i).withAlpha (layerOn ? 1.0f : 0.5f));
-            thick (g, names[i], juce::Rectangle<int> (centres[i] - 46, 146, 92, 24), juce::Justification::centred);
+            thick (g, names[i], juce::Rectangle<int> (centres[i] - 46, 132, 92, 24), juce::Justification::centred);
         }
         g.setFont (din (18.0f));
         g.setColour (ink.withAlpha (layerOn ? 1.0f : 0.5f));
         thick (g, shape < 0.25f ? "SINE" : shape < 0.75f ? "TRIANGLE" : "SAW",
-               juce::Rectangle<int> (285, 168, 90, 22), juce::Justification::centred);
+               juce::Rectangle<int> (285, 155, 90, 20), juce::Justification::centred);
 
-        // SUB
+        // SUB: perilla grande con brillo que crece con el valor
+        {
+            const float amount = value ("lsub");
+            const juce::Point<float> c (147.0f, 275.0f);
+            const float glow = (subOn ? 1.0f : 0.35f) * (0.18f + 0.5f * amount + 0.25f * energy);
+            juce::ColourGradient halo (colour (4).withAlpha (glow), c.x, c.y, colour (4).withAlpha (0.0f), c.x + 32, c.y, true);
+            g.setGradientFill (halo);
+            g.fillEllipse (c.x - 32, c.y - 32, 64, 64);
+        }
+        g.setFont (din (18.0f));
+        g.setColour (colour (4).withAlpha (subOn ? 1.0f : 0.55f));
+        thick (g, juce::String::fromUTF8 ("M\xc3\x81S SUB"), juce::Rectangle<int> (180, 250, 120, 22), juce::Justification::centredLeft);
+        g.setFont (din (24.0f));
+        g.setColour (ink.withAlpha (subOn ? 1.0f : 0.55f));
+        thick (g, juce::String (juce::roundToInt (value ("lsub") * 100.0f)) + "%", juce::Rectangle<int> (180, 272, 120, 28), juce::Justification::centredLeft);
         g.setFont (din (22.0f));
-        g.setColour (colour (4).withAlpha (subOn ? 1.0f : 0.5f));
-        thick (g, juce::String::fromUTF8 ("M\xc3\x81S SUB"), juce::Rectangle<int> (192, 252, 80, 22), juce::Justification::centredLeft);
         g.setColour (colour (1).withAlpha (subOn ? 1.0f : 0.5f));
-        thick (g, "RANGO", juce::Rectangle<int> (292, 246, 90, 24), juce::Justification::centredLeft);
+        thick (g, "RANGO", juce::Rectangle<int> (306, 250, 80, 24), juce::Justification::centredLeft);
         g.setFont (din (16.0f));
         g.setColour (ink.withAlpha (subOn ? 1.0f : 0.5f));
-        thick (g, "(Hz)", juce::Rectangle<int> (292, 268, 90, 18), juce::Justification::centredLeft);
+        thick (g, "(Hz)", juce::Rectangle<int> (306, 272, 80, 18), juce::Justification::centredLeft);
 
         const float lo = value ("slo"), hi = value ("shi"), xa = xOf (lo), xb = xOf (hi);
         const auto b = bar();
@@ -1957,21 +2167,21 @@ public:
             const float x = xOf ((float) hz);
             g.setColour (ink);
             g.drawLine (x, b.getBottom() + 1, x, b.getBottom() + 5, 1.0f);
-            thick (g, juce::String (hz), juce::Rectangle<int> ((int) x - 18, (int) b.getBottom() + 5, 36, 14), juce::Justification::centred);
+            thick (g, juce::String (hz), juce::Rectangle<int> ((int) x - 18, (int) b.getBottom() + 4, 36, 14), juce::Justification::centred);
         }
         g.setFont (din (15.0f));
-        g.setColour (colour (0)); thick (g, "MIN " + juce::String ((int) lo), juce::Rectangle<int> ((int) xa - 34, 290, 68, 16), juce::Justification::centred);
-        g.setColour (colour (5)); thick (g, "MAX " + juce::String ((int) hi), juce::Rectangle<int> ((int) xb - 34, 290, 68, 16), juce::Justification::centred);
+        g.setColour (colour (0)); thick (g, "MIN " + juce::String ((int) lo), juce::Rectangle<int> ((int) xa - 34, 304, 68, 16), juce::Justification::centred);
+        g.setColour (colour (5)); thick (g, "MAX " + juce::String ((int) hi), juce::Rectangle<int> ((int) xb - 34, 304, 68, 16), juce::Justification::centred);
         {   // la nave marca el minimo y el cohete el maximo; se mecen un poquito
             const float bobA = 2.0f * std::sin (t * 2.5f), bobB = 2.0f * std::sin (t * 2.5f + 2.0f);
-            toy (g, 3, xa, 244.0f + bobA, 10.0f, colour (0), energy, black);
+            toy (g, 3, xa, 250.0f + bobA, 10.0f, colour (0), energy, black);
             juce::Graphics::ScopedSaveState save (g);
-            const float cy = 244.0f + bobB;
+            const float cy = 249.0f + bobB;
             juce::Path body;
             body.startNewSubPath (xb, cy - 15); body.lineTo (xb + 6, cy - 3); body.lineTo (xb + 6, cy + 8);
             body.lineTo (xb - 6, cy + 8); body.lineTo (xb - 6, cy - 3); body.closeSubPath();
             juce::Path flame;
-            const float len = 6.0f + 5.0f * std::abs (std::sin (t * 9.0f));
+            const float len = 5.0f + 4.0f * std::abs (std::sin (t * 9.0f));
             flame.addTriangle (xb - 4, cy + 8, xb + 4, cy + 8, xb, cy + 8 + len);
             g.setColour (colour (2)); g.fillPath (flame);
             juce::Path fins;
@@ -1991,15 +2201,17 @@ public:
             { &sliders[2],   "ANCHO: abre el sonido hacia los lados, como separar dos parlantes." },
             { &sliders[3],   "VOLUMEN: cu\xc3\xa1nta capa se suma a tu bajo. En cero no se escucha." },
             { &powerSub,     "SUB: prende o apaga el retumbo grave. Es independiente de la capa." },
-            { &sliders[4],   "M\xc3\x81S SUB: crea un grave limpio que se siente en el pecho, aunque tu bajo no lo tenga." },
-            { &ideas,        "PUNTOS DE PARTIDA: elige uno y despu\xc3\xa9s mueve las perillas a tu gusto." },
-            { &saveIdea,     "GUARDAR: guarda como est\xc3\xa1n tus perillas. Aparece en el men\xc3\xba, en MIS SONIDOS." },
+            { &sliders[4],   "M\xc3\x81S SUB: crea un grave limpio que se siente en el pecho, sin bajar el volumen de tu bajo." },
+            { &nameButton,   "SONIDOS: menu de sonidos de CAPA: elegir, cambiar nombre, borrar y restaurar originales." },
+            { &prevButton,   "Pasa al sonido anterior de la lista." },
+            { &nextButton,   "Pasa al sonido siguiente de la lista." },
+            { &saveIdea,     "GUARDAR: guarda como est\xc3\xa1n tus perillas. Aparece en la lista de sonidos." },
             { &soloButton,   "SOLO CAPA: calla tu bajo y el sub un momento para o\xc3\xadr solo la capa." },
             { &soloSubButton, "SOLO SUB: calla tu bajo y la capa un momento para o\xc3\xadr solo el sub." } };
         juce::String tip;
         for (const auto& h : help)
             if (h.first->isMouseOver (true)) tip = juce::String::fromUTF8 (h.second);
-        if (tip.isEmpty() && isMouseOver() && juce::Rectangle<int> (290, 228, 440, 70).contains (getMouseXYRelative()))
+        if (tip.isEmpty() && isMouseOver() && juce::Rectangle<int> (290, 232, 440, 88).contains (getMouseXYRelative()))
             tip = juce::String::fromUTF8 ("RANGO: entre qu\xc3\xa9 graves se crea el sub. Arrastra la nave (m\xc3\xadnimo) y el cohete (m\xc3\xa1ximo).");
         if (proc.solo.load() && ! proc.soloSub.load() && (! layerOn || value ("lvol") <= 0))
             tip = juce::String::fromUTF8 ("SOLO CAPA est\xc3\xa1 en silencio: enciende CAPA y sube VOLUMEN.");
@@ -2008,16 +2220,17 @@ public:
         g.setFont (din (18.0f));
         g.setColour (tip.isEmpty() ? colour (1) : ink);
         g.drawFittedText (tip.isEmpty() ? juce::String ("Pon el mouse sobre una perilla o boton y aqui te explico que hace.") : tip,
-                          juce::Rectangle<int> (140, 312, 496, 40), juce::Justification::centred, 2);
+                          juce::Rectangle<int> (140, 326, 496, 34), juce::Justification::centred, 2);
         if (proc.userName != lastPreset)
         {
             lastPreset = proc.userName;
-            ideas.setSelectedId (0, juce::dontSendNotification);
+            current = juce::File();
+            list.setCurrent (juce::File());
         }
         soloButton.setToggleState (proc.solo.load(), juce::dontSendNotification);
         soloSubButton.setToggleState (proc.soloSub.load(), juce::dontSendNotification);
 
-        // cohetes y naves que cruzan por abajo y arriba; mas rapidos cuando suena
+        // naves, cohetes y cometas que cruzan; mas rapidos cuando suena
         const float speed = 1.0f + 1.5f * energy;
         travel += (t - lastTime > 0 && t - lastTime < 0.5f ? t - lastTime : 0.0f) * speed;
         lastTime = t;
@@ -2030,14 +2243,35 @@ public:
                 g.addTransform (juce::AffineTransform::rotation (juce::MathConstants<float>::halfPi * (leftwards ? -0.8f : 0.8f), at, y));
             toy (g, kind, at, y, r, colour (tint), energy, black);
         };
+        {   // nave grande con rayo
+            float at = 776.0f - (std::fmod (travel * 40.0f + 300.0f, 860.0f) - 40.0f);
+            juce::Path beam;
+            beam.addTriangle (at - 3, 15, at + 3, 15, at + (float) std::sin (t * 3.0) * 4 + 0, 36);
+            beam.addTriangle (at - 3, 15, at + 3, 15, at + 12, 36);
+            g.setColour (colour (1).withAlpha (0.16f)); g.fillPath (beam);
+            toy (g, 3, at, 9.0f, 11.0f, colour (2), energy, black);
+        }
         fly (3, 9.0f, 9.0f, 0, 60.0f, 100.0f, false);
-        fly (2, 361.0f, 10.0f, 2, 85.0f, 0.0f, false);
-        fly (4, 363.0f, 9.0f, 1, 120.0f, 600.0f, true);
+        fly (2, 364.0f, 10.0f, 2, 85.0f, 0.0f, false);
+        fly (4, 366.0f, 9.0f, 1, 120.0f, 600.0f, true);
+        fly (2, 364.0f, 9.0f, 4, 70.0f, 420.0f, true);
         toy (g, 1, 758.0f, 40.0f, 9.0f, colour (2), energy, black);
-        toy (g, 0, 17.0f, 60.0f, 6.0f, colour (1), energy, black);
+        toy (g, 0, 17.0f, 56.0f, 6.0f, colour (1), energy, black);
+        toy (g, 0, 756.0f, 150.0f, 5.0f, colour (3), energy, black);
+        toy (g, 1, 18.0f, 240.0f, 8.0f, colour (4), energy, black);
 
-        robot (g, 76.0f, 344.0f, colour (0), 0.0f);
-        robot (g, 700.0f, 344.0f, colour (5), 1.9f);
+        // marcianitos que saltan en los bordes
+        alien (g, 17.0f, 118.0f, 10.0f, colour (0), 0.0f);
+        alien (g, 17.0f, 186.0f, 9.0f, green(), 1.3f);
+        alien (g, 758.0f, 106.0f, 10.0f, colour (5), 2.1f);
+        alien (g, 758.0f, 196.0f, 9.0f, colour (1), 3.4f);
+        alien (g, 760.0f, 290.0f, 10.0f, colour (0), 4.4f);
+        alien (g, 376.0f, 303.0f, 8.0f, green(), 5.5f);
+
+        robot (g, 76.0f, 348.0f, colour (0), 0.0f);
+        robot (g, 700.0f, 348.0f, colour (5), 1.9f);
+        robot (g, 250.0f, 366.0f, colour (2), 3.0f, 0.4f);
+        robot (g, 530.0f, 366.0f, colour (4), 4.6f, 0.4f);
     }
 
 private:
@@ -2057,13 +2291,46 @@ private:
         param->setValueNotifyingHost (param->convertTo0to1 (v));
     }
 
-    void robot (juce::Graphics& g, float cx, float cy, juce::Colour body, float phase)
+    // marcianito: cabeza redonda, antenas, ojos grandes; salta mas con el sonido
+    void alien (juce::Graphics& g, float cx, float cy, float r, juce::Colour body, float phase)
+    {
+        const juce::Colour black (0xff0b0b0f), white (0xfff6f4ee);
+        const float t = (float) (juce::Time::getMillisecondCounter() % 1000000) * 0.006f + phase;
+        cy -= std::abs (std::sin (t)) * (2.0f + 6.0f * energy);
+        const float sway = std::sin (t * 1.3f) * r * 0.35f;
+        for (float side : { -1.0f, 1.0f })
+        {
+            const float ax = cx + side * r * 0.55f + sway * side, ay = cy - r * 1.75f;
+            g.setColour (black); g.drawLine (cx + side * r * 0.35f, cy - r * 0.8f, ax, ay, 1.6f);
+            g.setColour (colour (1)); g.fillEllipse (ax - r * 0.22f, ay - r * 0.22f, r * 0.44f, r * 0.44f);
+            const float hy = cy + r * 0.6f - r * 0.9f * std::abs (std::sin (t * 2.0f + (side > 0 ? 1.5f : 0.0f)));    // bracitos que saludan
+            g.setColour (black); g.drawLine (cx + side * r * 0.85f, cy + r * 0.45f, cx + side * r * 1.5f, hy, 2.4f);
+            g.setColour (body); g.drawLine (cx + side * r * 0.85f, cy + r * 0.45f, cx + side * r * 1.5f, hy, 1.4f);
+        }
+        const juce::Rectangle<float> head (cx - r, cy - r * 0.9f, r * 2.0f, r * 1.8f);
+        g.setColour (body); g.fillEllipse (head);
+        g.setColour (black); g.drawEllipse (head, 1.5f);
+        const bool blink = ((juce::Time::getMillisecondCounter() + (juce::uint32) (phase * 900)) % 2900) < 120;
+        for (float side : { -1.0f, 1.0f })
+        {
+            const float ex = cx + side * r * 0.42f, ey = cy - r * 0.15f, er = r * 0.34f;
+            if (blink) { g.setColour (black); g.drawLine (ex - er, ey, ex + er, ey, 1.4f); continue; }
+            g.setColour (white); g.fillEllipse (ex - er, ey - er, er * 2, er * 2);
+            g.setColour (black); g.drawEllipse (ex - er, ey - er, er * 2, er * 2, 1.0f);
+            g.fillEllipse (ex - er * 0.45f + std::sin (t) * er * 0.3f, ey - er * 0.45f, er * 0.9f, er * 0.9f);
+        }
+        juce::Path smile;
+        smile.addCentredArc (cx, cy + r * 0.15f, r * 0.4f, r * (0.2f + 0.25f * energy), 0.0f, juce::MathConstants<float>::pi * 0.75f, juce::MathConstants<float>::pi * 1.25f, true);
+        g.setColour (black); g.strokePath (smile, juce::PathStrokeType (1.4f));
+    }
+
+    void robot (juce::Graphics& g, float cx, float cy, juce::Colour body, float phase, float size = 0.6f)
     {
         const juce::Colour white (0xfff6f4ee), black (0xff0b0b0f);
         const juce::uint32 now = juce::Time::getMillisecondCounter();
         const float t = (float) (now % 1000000) * 0.007f + phase;
         const juce::Graphics::ScopedSaveState save (g);
-        g.addTransform (juce::AffineTransform::scale (0.66f, 0.66f, cx, cy));
+        g.addTransform (juce::AffineTransform::scale (size, size, cx, cy));
         cy -= std::abs (std::sin (t)) * (4.0f + 5.0f * energy);
         cx += std::sin (t * 0.5f) * 8.0f;
         const float tip = cx + 6.0f * std::sin (t + 1.0f);
@@ -2089,15 +2356,16 @@ private:
 
     BobBass& proc;
     Look& look;
+    CapaList list;
+    juce::File current;
+    bool renamingIdea = false;
     float energy = 0, travel = 0, lastTime = 0;
     int dragging = -1;
     juce::ToggleButton power, powerSub;
     std::array<juce::Slider, 5> sliders;
-    static constexpr int numIdeas = 7;
-    juce::ComboBox ideas;
+    juce::TextButton prevButton { "<" }, nextButton { ">" }, nameButton { "ELIGE UN SONIDO" };
     juce::TextButton saveIdea { "GUARDAR" };
     juce::TextEditor nameBox;
-    juce::Array<juce::File> files;
     juce::TextButton soloButton { "SOLO CAPA" }, soloSubButton { "SOLO SUB" };
     juce::String lastPreset;
     std::array<Readout, 3> readouts;

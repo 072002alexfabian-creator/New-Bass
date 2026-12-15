@@ -1,3 +1,4 @@
+#include <set>
 #include "../src/Plugin.h"
 #include <cstdio>
 juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter();
@@ -156,7 +157,7 @@ int main()
             std::printf ("brillo +%.1f dB  pico sin capa %.2f\n", 10 * std::log10 (bright (with) / bright (without)), basePeak);
             std::printf ("capa %-22s capa/base %.1f dB  ancho %.3f  pico %.2f  cola %.5f\n", bob::presets[i].name,
                          10 * std::log10 (a / o), std::sqrt (wide / (with.size() / 2)), peak, end);
-            if (a <= 0 || end > 0.001f || peak > 1.0) ++bad;
+            if (a <= 0 || end > 0.001f || peak > 0.995) ++bad;
         }
         p.loadFactory (bob::numPresets - 3);
         p.theme = 1; p.zoom = 100; p.level = 0.6f;
@@ -234,6 +235,21 @@ int main()
         const auto only = play ({ { 0, 36, 1 } }, 100);
         std::printf ("solo: sub %.1f dB (con bajo %.1f)\n", band (only, 25, 80), band (with, 25, 80));
         if (band (only, 25, 80) > band (with, 25, 80) - 10) ++bad;
+        {   // el bajo conserva su volumen al subir MAS SUB y el sub llega a -2.5 dB
+            p.loadFactory (0);
+            p.theme = 1;
+            set ("subOn", 1.0f); set ("lsub", 0.0f);
+            const auto none = play ({ { 0, 36, 1 } }, 100);
+            set ("lsub", 1.0f);
+            const auto full = play ({ { 0, 36, 1 } }, 100);
+            p.soloSub = true;
+            const auto only = play ({ { 0, 36, 1 } }, 100);
+            p.soloSub = false;
+            float peakOnly = 0; for (float v : only) peakOnly = juce::jmax (peakOnly, std::abs (v));
+            const double mids = band (full, 90, 400) - band (none, 90, 400);
+            std::printf ("sub al 100%%: pico solo %.2f (%.1f dB)  medios del bajo %+.2f dB\n", peakOnly, 20 * std::log10 (peakOnly + 1e-9f), mids);
+            if (peakOnly < 0.66f || peakOnly > 0.78f || std::abs (mids) > 0.8) ++bad;
+        }
         // SOLO tambien deja oir el MAS SUB
         p.loadFactory (0);
         set ("lsub", 0.8f); set ("subOn", 1.0f);
@@ -272,31 +288,42 @@ int main()
             if (auto* btn = dynamic_cast<juce::TextButton*> (c))
                 if (btn->getButtonText() == "CAPA") btn->onClick();
         juce::MessageManager::getInstance()->runDispatchLoopUntil (200);
-        {   // menu de CAPA: guardar, volver a Default y recuperar; la perilla muestra su porciento
-            juce::ComboBox* menu = nullptr; juce::TextButton* store = nullptr; juce::TextEditor* name = nullptr;
+        {   // sonidos de CAPA: se instalan, las flechas pasan de uno a otro, guardar y renombrar
+            const auto folder = BobBass::presetRoot().getSiblingFile ("Capas");
+            const int count = folder.findChildFiles (juce::File::findFiles, false, "*.xml").size();
+            juce::TextButton *next = nullptr, *store = nullptr; juce::TextEditor* name = nullptr;
             std::function<void (juce::Component*)> find = [&] (juce::Component* c)
             {
-                if (auto* m = dynamic_cast<juce::ComboBox*> (c)) if (m->getItemText (0).startsWith ("Default")) menu = m;
-                if (auto* t = dynamic_cast<juce::TextButton*> (c)) if (t->getButtonText() == "GUARDAR") store = t;
+                if (auto* t = dynamic_cast<juce::TextButton*> (c))
+                {
+                    if (t->getComponentID() == "small" && t->getButtonText() == ">") next = t;
+                    if (t->getButtonText() == "GUARDAR") store = t;
+                }
+                if (auto* ed = dynamic_cast<juce::TextEditor*> (c)) if (ed->getTextToShowWhenEmpty().startsWith ("Nombre")) name = ed;
                 for (auto* child : c->getChildren()) find (child);
             };
             find (e.get());
-            if (menu == nullptr || store == nullptr) ++bad;
+            auto get = [&] (const char* id) { return p.apvts.getRawParameterValue (id)->load(); };
+            std::printf ("capas: archivos %d\n", count);
+            if (count < 12 || next == nullptr || store == nullptr || name == nullptr) ++bad;
             else
             {
-                auto get = [&] (const char* id) { return p.apvts.getRawParameterValue (id)->load(); };
-                auto* page = menu->getParentComponent();
-                for (auto* child : page->getChildren()) if (auto* t = dynamic_cast<juce::TextEditor*> (child)) name = t;
-                menu->setSelectedId (7, juce::sendNotificationSync);
-                const float sub = get ("lsub");
+                float seen[2] = {};
+                std::set<float> distinct;
+                for (int k = 0; k < 12; ++k) { next->onClick(); distinct.insert (get ("lsub") * 100 + get ("lvol") * 10 + get ("lwidth")); }
+                std::printf ("capas: sonidos distintos al pasar con la flecha %d\n", (int) distinct.size());
+                if (distinct.size() < 8) ++bad;
+                p.apvts.getParameter ("lsub")->setValueNotifyingHost (0.77f);
                 store->onClick();
                 name->setText ("Mi retumbo");
                 store->onClick();
-                menu->setSelectedId (1, juce::sendNotificationSync);
-                const float zero = get ("lsub");
-                menu->setSelectedId (100, juce::sendNotificationSync);
-                std::printf ("capas: fuerte %.2f  default %.2f  guardado %.2f\n", sub, zero, get ("lsub"));
-                if (sub < 0.85f || zero != 0.0f || std::abs (get ("lsub") - sub) > 0.01f) ++bad;
+                const bool saved = folder.getChildFile ("Mi retumbo.xml").existsAsFile();
+                p.apvts.getParameter ("lsub")->setValueNotifyingHost (0.0f);
+                for (int k = 0; k < 20; ++k) { next->onClick(); if (std::abs (get ("lsub") - 0.77f) < 0.01f) break; }
+                std::printf ("capas: guardado %d  recuperado lsub %.2f\n", saved ? 1 : 0, get ("lsub"));
+                if (! saved || std::abs (get ("lsub") - 0.77f) > 0.01f) ++bad;
+                folder.getChildFile ("Mi retumbo.xml").deleteFile();
+                (void) seen;
                 juce::MessageManager::getInstance()->runDispatchLoopUntil (300);
             }
         }
