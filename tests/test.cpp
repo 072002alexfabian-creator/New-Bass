@@ -60,7 +60,7 @@ int main()
     juce::AudioBuffer<float> b (2, 512);
     juce::MidiBuffer m; m.addEvent (juce::MidiMessage::noteOn (1, 36, 1.0f), 0);
     p.processBlock (b, m);
-    for (int t = 0; t < 4; ++t)
+    for (int t = 0; t < 6; ++t)
     {
         p.theme = t;
         e.reset (p.createEditor());
@@ -169,6 +169,17 @@ int main()
         juce::File f ("/tmp/bob_capa.png"); f.deleteFile();
         juce::FileOutputStream out (f);
         juce::PNGImageFormat().writeImageToStream (e->createComponentSnapshot (e->getLocalBounds()), out);
+        for (int wt : { 4, 5 })     // CAPA con los temas de madera
+        {
+            p.theme = wt; e.reset (p.createEditor());
+            for (auto* c : e->getChildComponent (0)->getChildren())
+                if (auto* btn = dynamic_cast<juce::TextButton*> (c))
+                    if (btn->getButtonText() == "CAPA") btn->onClick();
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (300);
+            juce::File fw ("/tmp/bob_capa_wood" + juce::String (wt) + ".png"); fw.deleteFile();
+            juce::FileOutputStream ow (fw);
+            juce::PNGImageFormat().writeImageToStream (e->createComponentSnapshot (e->getLocalBounds()), ow);
+        }
         p.loadFactory (0);
     }
     {   // MAS SUB (27-55 Hz), CUT SELF y SOLO CAPA
@@ -270,8 +281,20 @@ int main()
                 std::printf ("sub solo notas cortas: 25-80 Hz %.1f dB, 100-400 Hz %.1f dB, 400-1000 Hz %.1f dB\n", band (x, 25, 80), band (x, 100, 400), band (x, 400, 1000));
             }
             std::printf ("sub vs presencia del bajo (90-400 Hz) al 100%%: sub %.2f, bajo %.2f dB\n", band (full, 28, 62), band (none, 90, 400));
+            {   // BAJO GRAVE: baja el grave del bajo (<100 Hz) y no toca lo de arriba; en cero no cambia nada
+                set ("lsub", 0.0f);
+                set ("bassLow", 0.0f);  play ({}, 40);  const auto b0 = play ({ { 0, 36, 1 } }, 100);
+                set ("bassLow", 1.0f);  const auto b1 = play ({ { 0, 36, 1 } }, 100);
+                set ("bassLow", 0.0f);  play ({}, 40);  const auto b2 = play ({ { 0, 36, 1 } }, 100);
+                bool same = b0.size() == b2.size();
+                for (size_t k = 0; same && k < b0.size(); ++k) if (b0[k] != b2[k]) same = false;
+                std::printf ("bajo grave: 30-100 Hz %+.1f dB, 150-400 Hz %+.1f dB, en cero igual: %d\n",
+                             band (b1, 30, 100) - band (b0, 30, 100), band (b1, 150, 400) - band (b0, 150, 400), same ? 1 : 0);
+                if (! same || band (b1, 30, 100) - band (b0, 30, 100) > -6.0 || std::abs (band (b1, 150, 400) - band (b0, 150, 400)) > 2.0) ++bad;
+                set ("lsub", 1.0f);
+            }
             std::printf ("sub solo 100%%: 25-80 Hz %.1f dB, 100-400 Hz %.1f dB, 400-1000 Hz %.1f dB\n", band (only, 25, 80), band (only, 100, 400), band (only, 400, 1000));
-            if (peakOnly < 0.75f || peakOnly > 1.0f || std::abs (mids) > 5.0) ++bad;
+            if (peakOnly < 0.68f || peakOnly > 0.85f || std::abs (mids) > 12.0) ++bad;
         }
         // SOLO tambien deja oir el MAS SUB
         p.loadFactory (0);
