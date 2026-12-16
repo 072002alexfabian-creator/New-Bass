@@ -85,8 +85,6 @@ juce::AudioProcessorValueTreeState::ParameterLayout layout()
         l.add (std::make_unique<juce::AudioParameterFloat> (juce::ParameterID { s.id, 1 }, s.name,
                    juce::NormalisableRange<float> (s.lo, s.hi, (i == 2 || i >= 7) ? 1.0f : 0.0f), s.def, shortText()));
     }
-    l.add (std::make_unique<juce::AudioParameterFloat> (juce::ParameterID { "bassLow", 1 }, "Bajo Grave",
-               juce::NormalisableRange<float> (0.0f, 1.0f), 0.0f, shortText()));
     return l;
 }
 }
@@ -100,7 +98,6 @@ BobBass::BobBass()
     classicMode = apvts.getRawParameterValue ("classic");
     for (int i = 0; i < bob::numFx; ++i) fxRaw[(size_t) i] = apvts.getRawParameterValue (fxSpecs[i].id);
     for (int i = 0; i < 9; ++i) layerRaw[i] = apvts.getRawParameterValue (layerSpecs[i].id);
-    bassLowRaw = apvts.getRawParameterValue ("bassLow");
     applyPreset (0);
     userName = factoryId (0);
     installPresets (false);
@@ -135,7 +132,6 @@ std::vector<std::pair<juce::String, float>> BobBass::presetValues (int index) co
     const float values[9] = { layer3.volume > 0 ? 1.0f : 0.0f, layer3.wave, layer3.oct, layer3.width, layer3.volume, layer3.sub,
                               layer3.sub > 0 ? 1.0f : 0.0f, 30.0f, 60.0f };
     for (int i = 0; i < 9; ++i) v.push_back ({ layerSpecs[i].id, values[i] });
-    v.push_back ({ "bassLow", 0.0f });
     return v;
 }
 
@@ -292,7 +288,6 @@ void BobBass::resetFx()
         auto* p = apvts.getParameter (s.id);
         p->setValueNotifyingHost (p->getDefaultValue());
     }
-    apvts.getParameter ("bassLow")->setValueNotifyingHost (0.0f);
     for (const auto& f : fxSpecs)
     {
         auto* p = apvts.getParameter (f.id);
@@ -430,17 +425,24 @@ void BobBass::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer& 
     }
     {   // MAS SUB y SOLO; el bajo conserva su volumen y el sub se suma debajo
         float deepTarget = layerRaw[6]->load() > 0.5f && ! (soloL && ! soloS) ? layerRaw[5]->load() : 0.0f;
+        const float macro = deepTarget;                         // la perilla MAS SUB tambien da cuerpo al bajo y limpia su grave
         deepTarget *= 1.0f + 0.3f * deepTarget;                 // la parte alta de la perilla sube un poco mas: al 100% el pico llega casi a 0 dB
         if (p.hp > 25.0f) deepTarget /= 1.0f + std::pow (p.hp / 40.0f, 4.0f);     // el HP tambien lo cierra
         const float baseTarget = (soloL || soloS) ? 0.0f : 1.0f;
         const double rate = juce::jmax (8000.0, getSampleRate());
         const float smooth = (float) (1.0 - std::exp (-1.0 / (0.01 * rate)));
-        const float lowTarget = (soloL || soloS) ? 0.0f : bassLowRaw->load();
+        const float lowTarget = macro;
         {   // filtro de 2 polos a 100 Hz (Butterworth) para separar el grave del bajo
             const double w = 2.0 * 3.14159265358979 * 85.0 / rate, cw = std::cos (w), al = std::sin (w) / 1.41421356;
             const double a0 = 1.0 + al;
             lowB[0] = (float) ((1.0 - cw) * 0.5 / a0); lowB[1] = (float) ((1.0 - cw) / a0); lowB[2] = lowB[0];
             lowA[0] = (float) (-2.0 * cw / a0); lowA[1] = (float) ((1.0 - al) / a0);
+        }
+        {   // cuerpo: campana ancha a 120 Hz, hasta +6 dB cuando la perilla esta al 100%
+            const double Ab = std::pow (10.0, 6.0 * (double) lowNow / 40.0), w = 2.0 * 3.14159265358979 * 120.0 / rate;
+            const double al = std::sin (w) / (2.0 * 0.8), cw = std::cos (w), a0 = 1.0 + al / Ab;
+            bodyB[0] = (float) ((1.0 + al * Ab) / a0); bodyB[1] = (float) (-2.0 * cw / a0); bodyB[2] = (float) ((1.0 - al * Ab) / a0);
+            bodyA[0] = (float) (-2.0 * cw / a0); bodyA[1] = (float) ((1.0 - al / Ab) / a0);
         }
         if (deepTarget > 0 || lowTarget > 0 || lowNow > 1.0e-5f || deepNow > 1.0e-5f || baseTarget < 1.0f || baseNow < 0.9999f)
         {
@@ -454,7 +456,7 @@ void BobBass::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer& 
                 for (int c = 0; c < 2; ++c)
                 {
                     float x = out[c][i];
-                    if (lowNow > 1.0e-5f)                          // BAJO GRAVE: baja solo el grave del bajo (< 100 Hz), hasta -12 dB
+                    if (lowNow > 1.0e-5f)                          // perilla unica: cuerpo + limpieza del bajo
                     {
                         float lp = x;
                         for (int st = 0; st < 2; ++st)             // dos etapas: corta firme y no toca lo de 150 Hz para arriba
@@ -465,13 +467,18 @@ void BobBass::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer& 
                             z[0] = lowB[1] * in - lowA[0] * lp + z[1];
                             z[1] = lowB[2] * in - lowA[1] * lp;
                         }
-                        x -= lp * lowNow * 0.75f;
+                        x -= lp * lowNow * 0.29f;                    // limpieza: baja el grave que estorba al sub (hasta -3 dB)
+                        auto& zb = bodyZ[c];
+                        const float xb = x;
+                        x = bodyB[0] * xb + zb[0];
+                        zb[0] = bodyB[1] * xb - bodyA[0] * x + zb[1];
+                        zb[1] = bodyB[2] * xb - bodyA[1] * x;
                     }
                     out[c][i] = x * baseNow + sub;
                 }
             }
         }
-        else { deepNow = 0; baseNow = 1; lowNow = 0; for (auto& a : lowZ) for (auto& b : a) b[0] = b[1] = 0; }
+        else { deepNow = 0; baseNow = 1; lowNow = 0; for (auto& a : lowZ) for (auto& b : a) b[0] = b[1] = 0; for (auto& b : bodyZ) b[0] = b[1] = 0; }
     }
     buffer.addFrom (0, 0, layerLeft.data(), n);
     buffer.addFrom (1, 0, layerRight.data(), n);
@@ -526,7 +533,7 @@ const Theme themes[] = {
     { "MARINO",  0xff0d203a, 0xff081528, 0xfffaf4d0, 0xfff6cf80, 0xffff8a70 },
     { "ROBLE",   0xffdcb98a, 0xffeed6ae, 0xff3a2210, 0xffa8501a, 0xff2f6f8f },
     { "NOGAL",   0xff8a4c17, 0xff5e300c, 0xfffbe9c6, 0xffffc857, 0xffff8f5a },
-    { "LIMA CLARO", 0xfff0f0ea, 0xffffffff, 0xff17181a, 0xff8fbf00, 0xff17181a },
+    { "LIMA CLARO", 0xfff0f0ea, 0xffffffff, 0xff17181a, 0xff2a8f00, 0xff17181a },
     { "LIMA NEGRO", 0xff17181a, 0xff25272b, 0xfff0f0ea, 0xffccff00, 0xffa8d400 } };
 constexpr int numThemes = (int) (sizeof (themes) / sizeof (themes[0]));
 
@@ -539,6 +546,11 @@ juce::Typeface::Ptr dinFace()
 
 juce::Font din (float height) { return juce::Font (juce::FontOptions (dinFace()).withHeight (height)); }
 
+// estilo grueso (temas LIMA): lineas el doble de gruesas, casi sin temblor y sombras duras
+inline float gInk = 1.0f;
+inline bool gBold = false;
+inline bool gOutlineText = false;      // LIMA CLARO: letras blancas con contorno negro, como dibujo
+
 // Texto mas grueso: rellena la letra y ademas repasa su contorno
 void thick (juce::Graphics& g, const juce::String& text, juce::Rectangle<float> r, juce::Justification just)
 {
@@ -547,6 +559,16 @@ void thick (juce::Graphics& g, const juce::String& text, juce::Rectangle<float> 
     glyphs.addFittedText (font, text, r.getX(), r.getY(), r.getWidth(), r.getHeight(), just, 1);
     juce::Path p;
     glyphs.createPath (p);
+    if (gOutlineText)
+    {
+        g.saveState();                              // al terminar, el color anterior vuelve solo
+        g.setColour (juce::Colour (0xff17181a));
+        g.strokePath (p, juce::PathStrokeType (juce::jmax (1.5f, font.getHeight() * 0.13f), juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        g.setColour (juce::Colour (0xfffdfdf8));
+        g.fillPath (p);
+        g.restoreState();
+        return;
+    }
     g.fillPath (p);
     g.strokePath (p, juce::PathStrokeType (font.getHeight() * 0.045f, juce::PathStrokeType::curved));
 }
@@ -561,14 +583,17 @@ void thick (juce::Graphics& g, const juce::String& text, int x, int y, int w, in
     thick (g, text, juce::Rectangle<int> (x, y, w, h).toFloat(), just);
 }
 
+// estilo grueso (temas LIMA): lineas el doble de gruesas, casi sin temblor y sombras duras
+
 // Trazo "a mano": linea partida en tramos con un temblor fijo (no cambia al redibujar)
 void sketch (juce::Graphics& g, std::initializer_list<juce::Point<float>> pts, float width = 1.8f, bool close = false)
 {
+    width *= gInk;
     std::vector<juce::Point<float>> v (pts);
     if (close && ! v.empty()) v.push_back (v.front());
     juce::Random rnd ((juce::int64) (v.front().x * 31 + v.front().y * 977 + (float) v.size()));
-    auto jit = [&rnd] { return rnd.nextFloat() * 1.8f - 0.9f; };
-    for (int pass = 0; pass < 2; ++pass)
+    auto jit = [&rnd] { return (rnd.nextFloat() * 1.8f - 0.9f) * (gBold ? 0.25f : 1.0f); };
+    for (int pass = 0; pass < (gBold ? 1 : 2); ++pass)
     {
         juce::Path path;
         path.startNewSubPath (v[0].translated (jit(), jit()));
@@ -593,11 +618,11 @@ void sketchOval (juce::Graphics& g, float cx, float cy, float rx, float ry, floa
     juce::Path p;
     for (int i = 0; i <= 34; ++i)
     {
-        const float a = juce::MathConstants<float>::twoPi * (float) i / 32.0f, j = rnd.nextFloat() * 1.6f - 0.8f;
+        const float a = juce::MathConstants<float>::twoPi * (float) i / 32.0f, j = (rnd.nextFloat() * 1.6f - 0.8f) * (gBold ? 0.2f : 1.0f);
         const juce::Point<float> q (cx + (rx + j) * std::cos (a), cy + (ry + j) * std::sin (a));
         if (i == 0) p.startNewSubPath (q); else p.lineTo (q);
     }
-    g.strokePath (p, juce::PathStrokeType (width));
+    g.strokePath (p, juce::PathStrokeType (width * gInk));
 }
 
 // un color distinto para cada una de las 12 notas
@@ -864,6 +889,16 @@ void magnifier (juce::Graphics& g, float cx, float cy, juce::Colour line)
 }
 
 inline bool isWood (const char* name) { const juce::String n (name); return n == "ROBLE" || n == "NOGAL"; }
+// franjas del fondo: oscuro/verde/oscuro (LIMA NEGRO) o hueso/verde/hueso (LIMA CLARO), separadas por lineas gruesas
+inline void bands (juce::Graphics& g, float w, float h, bool light)
+{
+    g.setColour (juce::Colour (light ? 0xfff0f0ea : 0xff14150f));  g.fillRect (0.0f, 0.0f, w, h);
+    g.setColour (juce::Colour (light ? 0xffa8e63d : 0xff244f10));  g.fillRect (0.0f, h / 3.0f, w, h / 3.0f);
+    g.setColour (juce::Colour (light ? 0xff17181a : 0xffccff00));
+    const float lw = light ? 6.0f : 5.0f;
+    g.fillRect (0.0f, h / 3.0f - lw / 2, w, lw);
+    g.fillRect (0.0f, h * 2.0f / 3.0f - lw / 2, w, lw);
+}
 inline bool isLime (const char* name) { return juce::String (name).startsWith ("LIMA"); }
 
 // vetas de madera: lineas finas y onduladas, mas claras y mas oscuras que el fondo
@@ -959,6 +994,9 @@ public:
     void apply (const Theme& theme)
     {
         t = theme;
+        gBold = isLime (t.name);
+        gOutlineText = juce::String (t.name) == "LIMA CLARO";
+        gInk = gBold ? 2.0f : 1.0f;
         const juce::Colour ink (t.ink), panel (t.panel), accent (t.accent);
         setColour (juce::ComboBox::textColourId, ink);
         setColour (juce::ComboBox::arrowColourId, accent);
@@ -972,6 +1010,23 @@ public:
 
     void drawButtonBackground (juce::Graphics& g, juce::Button& b, const juce::Colour&, bool over, bool down) override
     {
+        if (gBold)      // estilo dibujo grueso: borde de 3 px, sombra dura y lleno de lima al estar prendido o al pasar el mouse
+        {
+            const bool small = b.getHeight() < 28;                   // botones bajitos: borde y sombra mas finos
+            const float inset = small ? 2.0f : 3.0f, sh = small ? 2.0f : 3.0f, rad = small ? 7.0f : 9.0f, line = small ? 2.4f : 3.0f;
+            const auto box = b.getLocalBounds().toFloat().reduced (inset).withTrimmedRight (sh).withTrimmedBottom (sh);
+            const bool lit = b.getToggleState() || down || over;
+            const auto tint = tintOf (b, juce::Colour (t.accent));
+            const auto fill = b.getComponentID() == "pill" ? (b.getToggleState() ? tint : juce::Colour (t.panel))
+                                                           : lit ? juce::Colour (0xffccff00) : juce::Colour (t.panel);
+            const auto at = down ? box.translated (sh * 0.6f, sh * 0.6f) : box;
+            if (! down) { g.setColour (juce::Colour (t.ink)); g.fillRoundedRectangle (box.translated (sh, sh), rad); }
+            g.setColour (fill);
+            g.fillRoundedRectangle (at, rad);
+            g.setColour (juce::Colour (t.ink));
+            g.drawRoundedRectangle (at, rad, line);
+            return;
+        }
         if (b.getComponentID() == "fx")
         {
             const float depth = down || b.getButtonText() == "<<" ? 1.5f : 5.0f;      // abierto = hundido
@@ -1035,6 +1090,20 @@ public:
 
     void drawToggleButton (juce::Graphics& g, juce::ToggleButton& b, bool, bool) override
     {
+        if (gBold)
+        {
+            const bool lit = b.getToggleState();
+            const auto box = b.getLocalBounds().toFloat().reduced (3).withTrimmedRight (3).withTrimmedBottom (3);
+            g.setColour (juce::Colour (t.ink)); g.fillRoundedRectangle (box.translated (3, 3), 8);
+            g.setColour (lit ? juce::Colour (0xffccff00) : juce::Colour (t.panel)); g.fillRoundedRectangle (box, 8);
+            g.setColour (juce::Colour (t.ink)); g.drawRoundedRectangle (box, 8, 3.0f);
+            const auto c = box.getCentre().translated (0, 1);
+            juce::Path ring;
+            ring.addCentredArc (c.x, c.y, 5.5f, 5.5f, 0.0f, 0.7f, juce::MathConstants<float>::twoPi - 0.7f, true);
+            g.strokePath (ring, juce::PathStrokeType (2.6f));
+            g.drawLine (c.x, c.y - 8.0f, c.x, c.y - 1.0f, 2.8f);
+            return;
+        }
         const bool on = b.getToggleState();
         const auto colour = tintOf (b, juce::Colour (t.accent));
         const auto face = on ? colour : juce::Colour (0xff6c6c76);
@@ -1301,7 +1370,7 @@ public:
         knob ("f1", "FREQ", 60, 160, popupParent);        knob ("q1", "Q", 138, 160, popupParent);
         knob ("g1", "GAIN", 216, 160, popupParent);       knob ("f2", "FREQ", 510, 160, popupParent);
         knob ("q2", "Q", 588, 160, popupParent);          knob ("g2", "GAIN", 666, 160, popupParent);
-        for (int i = 0; i < 6; ++i)
+        for (int i = 0; i < 5; ++i)
         {
             auto& b = shapes[(size_t) i];
             b.shape = i % 3; b.high = i >= 3;
@@ -1863,10 +1932,10 @@ public:
         addAndMakeVisible (powerSub);
         powerAttach = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (p.apvts, "layerOn", power);
         powerSubAttach = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (p.apvts, "subOn", powerSub);
-        const char* ids[6] = { "lwave", "loct", "lwidth", "lvol", "lsub", "bassLow" };
-        const juce::Rectangle<int> at[6] = { { 296, 62, 68, 68 }, { 400, 76, 60, 46 }, { 506, 62, 68, 68 },
-                                             { 616, 62, 68, 68 }, { 116, 244, 62, 62 }, { 318, 246, 46, 46 } };
-        for (int i = 0; i < 6; ++i)
+        const char* ids[5] = { "lwave", "loct", "lwidth", "lvol", "lsub" };
+        const juce::Rectangle<int> at[5] = { { 296, 62, 68, 68 }, { 400, 76, 60, 46 }, { 506, 62, 68, 68 },
+                                             { 616, 62, 68, 68 }, { 116, 244, 62, 62 } };
+        for (int i = 0; i < 5; ++i)
         {
             auto& s = sliders[(size_t) i];
             s.setName (ids[i]);
@@ -1888,9 +1957,6 @@ public:
             addAndMakeVisible (r);
         }
         readouts[2].setVisible (false);                       // el porcentaje del sub se dibuja grande
-        readouts[3].connect (sliders[5], Readout::percent);
-        readouts[3].setBounds (312, 303, 58, 16);
-        addAndMakeVisible (readouts[3]);
 
         installIdeas (false);
         list.setFolder (ideasFolder());
@@ -2087,15 +2153,13 @@ public:
         readouts[0].setAlpha (a ? 1.0f : 0.45f); readouts[1].setAlpha (a ? 1.0f : 0.45f);
         soloButton.setAlpha (a ? 1.0f : 0.55f);
         sliders[4].setAlpha (s ? 1.0f : 0.55f);
-        sliders[5].setAlpha (s ? 1.0f : 0.55f);
-        readouts[3].setAlpha (s ? 1.0f : 0.55f);
         soloSubButton.setAlpha (s ? 1.0f : 0.55f);
         nameButton.setButtonText (current.existsAsFile() ? current.getFileNameWithoutExtension() : juce::String ("ELIGE UN SONIDO"));
     }
 
     void colourControls()
     {
-        for (int i = 0; i < 6; ++i)
+        for (int i = 0; i < 5; ++i)
             sliders[(size_t) i].getProperties().set ("tint", (juce::int64) colour (i == 4 ? 4 : i == 5 ? 2 : i).getARGB());
         soloButton.getProperties().set ("tint", (juce::int64) colour (1).getARGB());
         soloSubButton.getProperties().set ("tint", (juce::int64) colour (0).getARGB());
@@ -2107,7 +2171,7 @@ public:
     }
 
     // barra del rango (20 a 240 Hz, escala logaritmica): minimo = nave, maximo = cohete
-    juce::Rectangle<float> bar() const { return { 470.0f, 262.0f, 244.0f, 24.0f }; }
+    juce::Rectangle<float> bar() const { return { 392.0f, 262.0f, 322.0f, 24.0f }; }
     float xOf (float hz) const { return bar().getX() + std::log (hz / 20.0f) / std::log (12.0f) * bar().getWidth(); }
     float hzOf (float x) const { return 20.0f * std::exp ((x - bar().getX()) / bar().getWidth() * std::log (12.0f)); }
 
@@ -2137,17 +2201,31 @@ public:
 
     void paint (juce::Graphics& g) override
     {
+        const juce::ScopedValueSetter<bool> keepColours (gOutlineText, false);    // en CAPA los nombres conservan su color
         const juce::Colour ink (look.t.ink), black (0xff0b0b0f);
         const float t = (float) (juce::Time::getMillisecondCounter() % 1000000) * 0.001f;
         const bool layerOn = value ("layerOn") > 0.5f, subOn = value ("subOn") > 0.5f;
         g.fillAll (juce::Colour (look.t.bg).darker (0.15f));
+        if (isLime (look.t.name)) bands (g, 776.0f, 376.0f, juce::String (look.t.name) == "LIMA CLARO");
         if (isWood (look.t.name)) woodGrain (g, 776.0f, 376.0f, juce::String (look.t.name) == "NOGAL");
         else if (! isLight() && ! isLime (look.t.name))
             starfield (g, 776, 376, 260, t * 3.0f);
         g.setColour (colour (5));
-        sketchBox (g, { 34, 20, 706, 174 }, 2.6f);
-        g.setColour (colour (0));
-        sketchBox (g, { 34, 200, 706, 122 }, 2.6f);
+        if (gBold)
+        {
+            for (auto card : { juce::Rectangle<float> (34, 20, 706, 174), juce::Rectangle<float> (34, 200, 706, 122) })
+            {
+                g.setColour (ink);                         g.fillRoundedRectangle (card.translated (5, 5), 14);
+                g.setColour (juce::Colour (look.t.panel)); g.fillRoundedRectangle (card, 14);
+                g.setColour (ink);                         g.drawRoundedRectangle (card, 14, 4.0f);
+            }
+        }
+        else
+        {
+            sketchBox (g, { 34, 20, 706, 174 }, 2.6f);
+            g.setColour (colour (0));
+            sketchBox (g, { 34, 200, 706, 122 }, 2.6f);
+        }
 
         auto title = [&] (const juce::String& text, float x, float baseline)
         {
@@ -2212,15 +2290,15 @@ public:
         g.setFont (din (26.0f));
         g.setColour (ink.withAlpha (subOn ? 1.0f : 0.55f));
         thick (g, juce::String (juce::roundToInt (value ("lsub") * 100.0f)) + "%", juce::Rectangle<int> (186, 272, 118, 30), juce::Justification::centredLeft);
+        g.setFont (din (12.0f));
+        g.setColour (ink.withAlpha (subOn ? 0.85f : 0.45f));
+        thick (g, "sub + cuerpo + limpieza", juce::Rectangle<int> (186, 301, 130, 14), juce::Justification::centredLeft);
         g.setFont (din (22.0f));
         g.setColour (colour (1).withAlpha (subOn ? 1.0f : 0.5f));
-        thick (g, "RANGO", juce::Rectangle<int> (392, 250, 76, 24), juce::Justification::centredLeft);
+        thick (g, "RANGO", juce::Rectangle<int> (306, 250, 80, 24), juce::Justification::centredLeft);
         g.setFont (din (16.0f));
         g.setColour (ink.withAlpha (subOn ? 1.0f : 0.5f));
-        thick (g, "(Hz)", juce::Rectangle<int> (392, 272, 76, 18), juce::Justification::centredLeft);
-        g.setFont (din (13.0f));
-        g.setColour (colour (2).withAlpha (subOn ? 1.0f : 0.5f));
-        thick (g, "BAJO GRAVE", juce::Rectangle<int> (298, 291, 86, 14), juce::Justification::centred);
+        thick (g, "(Hz)", juce::Rectangle<int> (306, 272, 80, 18), juce::Justification::centredLeft);
 
         const float lo = value ("slo"), hi = value ("shi"), xa = xOf (lo), xb = xOf (hi);
         const auto b = bar();
@@ -2283,8 +2361,7 @@ public:
             { &sliders[2],   "ANCHO: abre el sonido hacia los lados, como separar dos parlantes." },
             { &sliders[3],   "VOLUMEN: cu\xc3\xa1nta capa se suma a tu bajo. En cero no se escucha." },
             { &powerSub,     "SUB: prende o apaga el retumbo grave. Es independiente de la capa." },
-            { &sliders[4],   "M\xc3\x81S SUB: crea un grave limpio que se siente en el pecho. Manda esta perilla: no baja tu bajo." },
-            { &sliders[5],   "BAJO GRAVE: baja solo lo muy grave de tu bajo (debajo de 100 Hz) para dejarle sitio al sub. En cero no cambia nada." },
+            { &sliders[4],   "M\xc3\x81S SUB: una sola perilla. Crea el sub, le da cuerpo al bajo (80 a 200 Hz) y limpia el grave que estorba. En cero no cambia nada." },
             { &nameButton,   "SONIDOS: menu de sonidos de CAPA: elegir, cambiar nombre, borrar y restaurar originales." },
             { &prevButton,   "Pasa al sonido anterior de la lista." },
             { &nextButton,   "Pasa al sonido siguiente de la lista." },
@@ -2349,7 +2426,7 @@ public:
         alien (g, 758.0f, 106.0f, 10.0f, colour (5), 2.1f);
         alien (g, 758.0f, 196.0f, 9.0f, colour (1), 3.4f);
         alien (g, 760.0f, 290.0f, 10.0f, colour (0), 4.4f);
-        alien (g, 440.0f, 306.0f, 8.0f, green(), 5.5f);
+        alien (g, 376.0f, 303.0f, 8.0f, green(), 5.5f);
 
         robot (g, 76.0f, 348.0f, colour (0), 0.0f);
         robot (g, 700.0f, 348.0f, colour (5), 1.9f);
@@ -2447,15 +2524,15 @@ private:
     float energy = 0, travel = 0, lastTime = 0;
     int dragging = -1;
     juce::ToggleButton power, powerSub;
-    std::array<juce::Slider, 6> sliders;
+    std::array<juce::Slider, 5> sliders;
     juce::TextButton prevButton { "<" }, nextButton { ">" }, nameButton { "ELIGE UN SONIDO" };
     juce::TextButton saveIdea { "GUARDAR" };
     juce::TextEditor nameBox;
     juce::TextButton soloButton { "SOLO CAPA" }, soloSubButton { "SOLO SUB" };
     juce::String lastPreset;
-    std::array<Readout, 4> readouts;
+    std::array<Readout, 3> readouts;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> powerAttach, powerSubAttach;
-    std::array<std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment>, 6> attach;
+    std::array<std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment>, 5> attach;
 };
 
 class Browser : public juce::Component, private juce::ListBoxModel, private juce::KeyListener, public juce::FileDragAndDropTarget
@@ -2965,6 +3042,12 @@ public:
         const juce::Colour bg (look.t.bg), ink (look.t.ink), accent (look.t.accent), accent2 (look.t.accent2);
         g.setGradientFill (juce::ColourGradient (bg.brighter (0.06f), 0, 0, bg.darker (0.25f), 0, 440, false));
         g.fillAll();
+
+        if (juce::String (look.t.name) == "LIMA CLARO") bands (g, 800.0f, 440.0f, true);
+        if (juce::String (look.t.name) == "LIMA NEGRO")     // fondo en tres franjas: negro, verde oscuro, negro
+        {
+            bands (g, 800.0f, 440.0f, false);
+        }
 
         if (juce::String (look.t.name) == "CUADROS")
         {

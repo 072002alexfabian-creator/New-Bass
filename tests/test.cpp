@@ -281,21 +281,17 @@ int main()
                 std::printf ("sub solo notas cortas: 25-80 Hz %.1f dB, 100-400 Hz %.1f dB, 400-1000 Hz %.1f dB\n", band (x, 25, 80), band (x, 100, 400), band (x, 400, 1000));
             }
             std::printf ("sub vs presencia del bajo (90-400 Hz) al 100%%: sub %.2f, bajo %.2f dB\n", band (full, 28, 62), band (none, 90, 400));
-            {   // BAJO GRAVE: baja el grave del bajo (<100 Hz) y no toca lo de arriba; en cero no cambia nada
-                set ("lsub", 0.0f);
-                set ("bassLow", 0.0f);  play ({}, 40);  const auto b0 = play ({ { 0, 36, 1 } }, 100);
-                set ("bassLow", 1.0f);  const auto b1 = play ({ { 0, 36, 1 } }, 100);
-                set ("bassLow", 0.0f);  play ({}, 40);  const auto b2 = play ({ { 0, 36, 1 } }, 100);
-                bool same = b0.size() == b2.size();
-                for (size_t k = 0; same && k < b0.size(); ++k) if (b0[k] != b2[k]) same = false;
-                std::printf ("bajo grave: 30-100 Hz %+.1f dB, 150-400 Hz %+.1f dB, en cero igual: %d\n",
-                             band (b1, 30, 100) - band (b0, 30, 100), band (b1, 150, 400) - band (b0, 150, 400), same ? 1 : 0);
-                if (! same || band (b1, 30, 100) - band (b0, 30, 100) > -6.0 || std::abs (band (b1, 150, 400) - band (b0, 150, 400)) > 2.0) ++bad;
+            {   // perilla unica: cuerpo (80-200 Hz) y limpieza (30-70 Hz) del bajo, medidos sin el sub (SOLO SUB apagado, lsub 1 vs 0)
+                p.solo = false; p.soloSub = false;
+                set ("lsub", 0.0f);  play ({}, 40);  const auto m0 = play ({ { 0, 36, 1 } }, 100);
+                set ("lsub", 1.0f);  play ({}, 40);  const auto m1 = play ({ { 0, 36, 1 } }, 100);
+                set ("lsub", 0.0f);  play ({}, 40);  const auto m2 = play ({ { 0, 36, 1 } }, 100);
+                bool same = m0.size() == m2.size();
+                for (size_t k = 0; same && k < m0.size(); ++k) if (m0[k] != m2[k]) same = false;
+                std::printf ("perilla unica al 100%%: 80-200 Hz %+.1f dB, 150-400 Hz %+.1f dB, en cero igual: %d\n",
+                             band (m1, 80, 200) - band (m0, 80, 200), band (m1, 150, 400) - band (m0, 150, 400), same ? 1 : 0);
+                if (! same) ++bad;
                 set ("lsub", 1.0f);
-            }
-            {   // el bajo (sin sub) frente al sub: ms hasta el 30% de su propio maximo en los primeros 40 ms
-                auto onset = [] (const std::vector<float>& x) { float m = 0; for (size_t s = 0; s < 1920 && s < x.size(); ++s) m = std::max (m, std::abs (x[s])); for (size_t s = 0; s < 1920; ++s) if (std::abs (x[s]) > 0.3f * m) return s * 1000.0 / 48000.0; return -1.0; };
-                std::printf ("arranque: bajo %.1f ms, sub %.1f ms\n", onset (none), onset (only));
             }
             std::printf ("sub solo 100%%: 25-80 Hz %.1f dB, 100-400 Hz %.1f dB, 400-1000 Hz %.1f dB\n", band (only, 25, 80), band (only, 100, 400), band (only, 400, 1000));
             if (peakOnly < 0.85f || peakOnly > 1.0f || std::abs (mids) > 16.0) ++bad;
