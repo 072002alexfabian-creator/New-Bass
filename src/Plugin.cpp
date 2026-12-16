@@ -85,6 +85,8 @@ juce::AudioProcessorValueTreeState::ParameterLayout layout()
         l.add (std::make_unique<juce::AudioParameterFloat> (juce::ParameterID { s.id, 1 }, s.name,
                    juce::NormalisableRange<float> (s.lo, s.hi, (i == 2 || i >= 7) ? 1.0f : 0.0f), s.def, shortText()));
     }
+    l.add (std::make_unique<juce::AudioParameterFloat> (juce::ParameterID { "wt", 1 }, "WT Pos",
+               juce::NormalisableRange<float> (0.0f, 1.0f), 0.0f, shortText()));
     return l;
 }
 }
@@ -98,6 +100,7 @@ BobBass::BobBass()
     classicMode = apvts.getRawParameterValue ("classic");
     for (int i = 0; i < bob::numFx; ++i) fxRaw[(size_t) i] = apvts.getRawParameterValue (fxSpecs[i].id);
     for (int i = 0; i < 9; ++i) layerRaw[i] = apvts.getRawParameterValue (layerSpecs[i].id);
+    wtRaw = apvts.getRawParameterValue ("wt");
     applyPreset (0);
     userName = factoryId (0);
     installPresets (false);
@@ -132,6 +135,7 @@ std::vector<std::pair<juce::String, float>> BobBass::presetValues (int index) co
     const float values[9] = { layer3.volume > 0 ? 1.0f : 0.0f, layer3.wave, layer3.oct, layer3.width, layer3.volume, layer3.sub,
                               layer3.sub > 0 ? 1.0f : 0.0f, 30.0f, 60.0f };
     for (int i = 0; i < 9; ++i) v.push_back ({ layerSpecs[i].id, values[i] });
+    v.push_back ({ "wt", bob::presets[index].wt });
     return v;
 }
 
@@ -262,9 +266,13 @@ bool BobBass::isClassic (const juce::ValueTree& state, const juce::String& id)
 
 void BobBass::applyState (const juce::ValueTree& state)
 {
-    bool hasSubOn = false;
+    bool hasSubOn = false, hasWt = false;
     for (const auto& child : state)
+    {
         if (child.getProperty ("id").toString() == "subOn") hasSubOn = true;
+        if (child.getProperty ("id").toString() == "wt") hasWt = true;
+    }
+    if (! hasWt) apvts.getParameter ("wt")->setValueNotifyingHost (0.0f);       // sonidos viejos: sin tabla de ondas
     for (const auto& child : state)
     {
         if (! child.hasProperty ("value")) continue;     // sin valor = el de siempre
@@ -360,6 +368,7 @@ void BobBass::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer& 
     if (e.kickOn < 0.5f) { p.bounce = 0.0f; e.width = 0.0f; }     // comparar con y sin
 
     p.clickType = e.clickType;
+    p.wt = wtRaw->load();
     if ((int) subBuffer.size() < n) subBuffer.resize ((size_t) n);
 
     const bool classic = classicMode->load() > 0.5f;
@@ -368,6 +377,7 @@ void BobBass::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer& 
     static_assert (sizeof (bobc::Params) <= sizeof (bob::Params) && sizeof (bobc::FxParams) <= sizeof (bob::FxParams));
     std::memcpy (&cp, &p, sizeof (float) * 20);          // mismos controles, en el mismo orden
     cp.clickType = p.clickType;
+    cp.wt = p.wt;
     std::memcpy (&ce, &e, sizeof (ce));
     if (classic != wasClassic)
     {
@@ -2839,9 +2849,9 @@ public:
           keyboard (p.keys, juce::MidiKeyboardComponent::horizontalKeyboard)
     {
         setLookAndFeel (&look);
-        const char* ids[14] = { "punch", "wave", "grosor", "lp", "hp", "chorus",
-                                "sub", "attack", "decay", "sustain", "release", "unison", "oct", "gain" };
-        for (int i = 0; i < 14; ++i)
+        const char* ids[15] = { "punch", "wave", "grosor", "lp", "hp", "chorus",
+                                "sub", "attack", "decay", "sustain", "release", "unison", "oct", "gain", "wt" };
+        for (int i = 0; i < 15; ++i)
         {
             auto& s = knobs[(size_t) i];
             s.setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag);
@@ -3018,6 +3028,7 @@ public:
         knobs[11].setBounds (280, 288, 48, 36);      // unison
         knobs[12].setBounds (472, 288, 48, 36);      // octava
         knobs[13].setBounds (728, 58, 52, 52);       // gain
+        knobs[14].setBounds (534, 276, 46, 46);      // WT POS
         fxButton.setBounds (174, 8, 56, 45);
         fxPage.setBounds (12, 58, 776, 376);
         capaButton.setBounds (232, 8, 62, 45);
@@ -3136,6 +3147,7 @@ public:
         label ("GAIN", 728, 108, 52, 17);
         label ("UNISON", 270, 325, 68, 17);
         label ("OCT", 466, 325, 60, 17);
+        label ("WT POS", 521, 323, 72, 17);
         const char* adsr[4] = { "A", "D", "S", "R" };
         for (int i = 0; i < 4; ++i) label (adsr[i], 134 + i * 44, 397, 40, 17);
         label ("CHORUS", 487, 401, 80, 18);
@@ -3207,7 +3219,7 @@ private:
         sketch (g, { { 246, 270 }, { 232, 296 }, { 244, 296 }, { 230, 326 }, { 260, 288 }, { 247, 288 }, { 258, 270 } }, 2.0f, true);
         star (86, 66, 5); star (568, 76, 6); star (772, 140, 5); star (326, 268, 4);
         g.setColour (extra);
-        sketchOval (g, 547, 289, 8, 6, 2.4f); sketch (g, { { 555, 289 }, { 555, 258 }, { 568, 268 } }, 2.4f);
+        sketchOval (g, 556, 252, 8, 6, 2.4f); sketch (g, { { 564, 252 }, { 564, 222 }, { 577, 232 } }, 2.4f);
         star (36, 134, 4); star (764, 230, 7); star (214, 290, 4);
         g.setColour (ink);
 
@@ -3381,8 +3393,8 @@ private:
     CapaPage capaPage;
     Browser browser;
     juce::TextButton fxButton { "FX" }, capaButton { "CAPA" };
-    std::array<juce::Slider, 14> knobs;
-    std::array<std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment>, 14> attach;
+    std::array<juce::Slider, 15> knobs;
+    std::array<std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment>, 15> attach;
     juce::TextButton presets;
     juce::TextButton prev { "<" }, next { ">" }, themeButton, sizeButton, saveButton { "SAVE" };
     juce::TextEditor nameBox;

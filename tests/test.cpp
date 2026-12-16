@@ -293,6 +293,45 @@ int main()
                 if (! same) ++bad;
                 set ("lsub", 1.0f);
             }
+            {   // tubos de PVC: duracion del golpe (ms hasta caer a 10%% de su pico) y pico
+                for (int ip = 35; ip < 40 && ip < bob::numPresets; ++ip)
+                {
+                    p.loadFactory (ip);
+                    const auto x = play ({ { 0, 36, 1 } }, 100);
+                    float pk = 0; for (float v : x) pk = std::max (pk, std::abs (v));
+                    size_t end = 0; float win = 0;
+                    for (size_t k = 0; k + 480 < x.size(); k += 480) { float m = 0; for (size_t q = 0; q < 480; ++q) m = std::max (m, std::abs (x[k + q])); if (m > 0.1f * pk) end = k; }
+                    std::printf ("tubo %s: pico %.2f, dura %.0f ms\n", bob::presets[ip].name, pk, end * 1000.0 / 48000.0);
+                    (void) win;
+                }
+                {   // demo en audio de los 5 tubos: 4 golpes cada uno
+                    juce::WavAudioFormat wav;
+                    juce::File wf ("/tmp/tubos_demo.wav"); wf.deleteFile();
+                    std::unique_ptr<juce::AudioFormatWriter> w (wav.createWriterFor (new juce::FileOutputStream (wf), 48000.0, 1, 16, {}, 0));
+                    for (int ip = 35; ip < 40 && w != nullptr; ++ip)
+                    {
+                        p.loadFactory (ip);
+                        const auto x = play ({ { 0, 36, 1 }, { 12, 36, 0 }, { 47, 43, 1 }, { 59, 43, 0 }, { 94, 38, 1 }, { 106, 38, 0 }, { 141, 41, 1 }, { 153, 41, 0 } }, 200);
+                        juce::AudioBuffer<float> ab (1, (int) x.size());
+                        for (size_t k = 0; k < x.size(); ++k) ab.setSample (0, (int) k, x[k]);
+                        w->writeFromAudioSampleBuffer (ab, 0, ab.getNumSamples());
+                    }
+                }
+                p.loadFactory (0);
+            }
+            {   // WT POS: recorre las 8 formas sin romper nada
+                p.loadFactory (0);
+                for (float wp : { 0.0f, 0.15f, 0.3f, 0.5f, 0.75f, 1.0f })
+                {
+                    set ("wt", wp);
+                    const auto x = play ({ { 0, 36, 1 } }, 60);
+                    float pk = 0; bool ok = true;
+                    for (float v : x) { if (! std::isfinite (v)) ok = false; pk = std::max (pk, std::abs (v)); }
+                    std::printf ("wt %.2f: pico %.2f, 80-400 Hz %.1f dB, 400-2000 Hz %.1f dB\n", wp, pk, band (x, 80, 400), band (x, 400, 2000));
+                    if (! ok || pk > 1.0f) ++bad;
+                }
+                set ("wt", 0.0f);
+            }
             std::printf ("sub solo 100%%: 25-80 Hz %.1f dB, 100-400 Hz %.1f dB, 400-1000 Hz %.1f dB\n", band (only, 25, 80), band (only, 100, 400), band (only, 400, 1000));
             if (peakOnly < 0.85f || peakOnly > 1.0f || std::abs (mids) > 16.0) ++bad;
         }
@@ -409,7 +448,7 @@ int main()
     {   // ventana de presets
         p.theme = 0;
         BobBass::setInList ("favoritos.txt", "Deep - Sotano", true);
-        if (BobBass::presetList().size() != 38) ++bad;
+        if (BobBass::presetList().size() != 43) ++bad;
         p.loadFactory (0);
         e.reset (p.createEditor());
         for (auto* c : e->getChildComponent (0)->getChildren())
@@ -437,18 +476,18 @@ int main()
                     c->setVisible (true);
                     list->selectRow (0);                 // borrar el archivo y restaurar
                     list->keyPressed (juce::KeyPress (juce::KeyPress::deleteKey));
-                    if (BobBass::presetFile (BobBass::factoryId (0)).exists() || BobBass::presetList().size() != 37) ++bad;
+                    if (BobBass::presetFile (BobBass::factoryId (0)).exists() || BobBass::presetList().size() != 42) ++bad;
                     p.installPresets (false);            // abrir de nuevo no lo resucita
-                    if (BobBass::presetList().size() != 37) ++bad;
+                    if (BobBass::presetList().size() != 42) ++bad;
                     p.installPresets (true);
-                    if (BobBass::presetList().size() != 38) ++bad;
+                    if (BobBass::presetList().size() != 43) ++bad;
                 }
         // mover un archivo a una carpeta propia no lo duplica al restaurar
         const auto moved = BobBass::presetRoot().getChildFile ("Favoritos/Tube - Cobre.xml");
         moved.getParentDirectory().createDirectory();
         BobBass::presetFile ("Tube/Tube - Cobre").moveFileTo (moved);
         p.installPresets (true);
-        if (BobBass::presetList().size() != 38 || ! p.loadUserPreset ("Favoritos/Tube - Cobre")) ++bad;
+        if (BobBass::presetList().size() != 43 || ! p.loadUserPreset ("Favoritos/Tube - Cobre")) ++bad;
         std::printf ("carpeta: %s (%d)\n", BobBass::presetRoot().getFullPathName().toRawUTF8(), BobBass::presetList().size());
     }
     {   // energia del sub (31-62 Hz) frente a los graves (62-250 Hz), y corte del HP

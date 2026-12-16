@@ -1,4 +1,5 @@
 #pragma once
+#include "Wavetable.h"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -18,6 +19,7 @@ struct Params
     float wobble = 0;    // LFO del filtro (0 = sin wobble)
     float moog = 0;      // 0 = normal, 1 = filtro tipo Moog (24 dB, con empuje)
     float clickType = 0; // EDM, Pop, RnB, DnB, House
+    float wt = 0;        // WT POS: posicion en la tabla de ondas (0 = apagado)
 };
 
 inline float polyBlep (float t, float dt)
@@ -55,6 +57,15 @@ inline float morph (float wave, float p, float dt)
     const int i = std::min (3, (int) x);
     const float f = x - (float) i;
     return shape (i, p, dt) * (1.0f - f) + shape (i + 1, p, dt) * f;
+}
+
+// onda de la voz: la de siempre, o la tabla de ondas cuando WT POS esta arriba de cero
+inline float oscOne (const Params& p, float ph, float dt)
+{
+    const float base = morph (p.wave, ph, dt);
+    if (p.wt <= 0.0f) return base;
+    const float k = std::min (1.0f, p.wt * 12.0f);
+    return base + (bobwt::sample (p.wt, ph) - base) * k;
 }
 
 // Filtro de estado variable (estable al modularlo)
@@ -262,14 +273,14 @@ public:
             {
                 const float dt = std::min (0.45f, f * ratio[v] / sr);
                 auto& ph = phase[(size_t) v];
-                osc += morph (p.wave, ph, dt);
+                osc += oscOne (p, ph, dt);
                 ph += dt; if (ph >= 1.0f) ph -= 1.0f;
             }
             for (int v = 0; v < 4; ++v)
             {
                 const float dt = std::min (0.45f, f * wideRatio[v] / sr);
                 auto& ph = widePhase[(size_t) v];
-                osc += morph (p.wave, ph, dt) * wide * (float) std::sqrt ((float) voices) * 0.75f;
+                osc += oscOne (p, ph, dt) * wide * (float) std::sqrt ((float) voices) * 0.75f;
                 ph += dt; if (ph >= 1.0f) ph -= 1.0f;
             }
             // sub: siempre entre 31 y 62 Hz, sea cual sea la nota

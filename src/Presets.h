@@ -5,7 +5,7 @@ namespace bob
 {
 struct PresetFx { float hyper, dim, drive; int type; float width, low, high; int click; };
 struct PresetLayer { float wave = 0.0f, oct = 0.0f, width = 0.0f, volume = 0.0f, gain = 0.0f, sub = 0.0f; };   // gain: dB, deja sitio a la capa   // volumen 0 = apagada
-struct Preset { const char* name; const char* genre; Params p; PresetFx fx; PresetLayer layer {}; };
+struct Preset { const char* name; const char* genre; Params p; PresetFx fx; PresetLayer layer {}; float wt = 0.0f; };   // wt: posicion en la tabla de ondas
 
 // sonido: punch grosor wave lp hp chorus | uni det sub cut reso env dec sus rel glide atk | oct nivel click
 // efectos: hyper dim drive tipo stereo graves(dB a 45 Hz) agudos(dB a 3 kHz) tipoDeClick
@@ -45,6 +45,13 @@ inline const Preset presets[] = {
  {"Reese - Monstruo",      "DNB",     {0,0,.58f, 4000,20,.25f, 5, 32, .75f,1000,.35f,1.2f,.65f,.85f,.18f,.05f}, {0,0,0,0, 0,0,0, 0}},
  {"Reese - Ancho",         "DNB",     {0,0,.50f, 4000,20,.80f, 4, 21, .50f,2200,.10f,0.4f,.80f,.90f,.20f,.04f}, {0,0,0,0, 0,0,0, 0}},
  {"Reese - Abismo",        "DNB",     {0,0,.30f, 4000,20,.15f, 3, 35, .80f, 700,.25f,0.5f,.90f,.90f,.25f,.10f}, {0,0,0,0, 0,0,0, 0}},
+
+ // tubos de PVC golpeados (tipo Blue Man Group): golpe seco con resonancia hueca y corta; usan WT POS (tubo hueco / madera) y MAS SUB
+ {"Tubo - PVC Grave",      "EDM",     {.35f,0,.05f, 3500,20,.00f, 1,  0, .45f, 420,.15f,1.8f,.15f,.00f,.12f,0}, {0,0,0,0, 0,2,0, 0}, {0,0,0,0,-4,0.55f}, 0.29f},
+ {"Tubo - PVC Medio",      "EDM",     {.25f,0,.12f, 4000,20,.00f, 1,  0, .30f, 520,.20f,2.4f,.11f,.00f,.09f,0}, {0,0,0,0, 0,1,0, 0}, {0,0,0,0,-3,0.45f}, 0.36f},
+ {"Tubo - Golpe Hueco",    "EDM",     {.50f,0,.30f, 4500,20,.00f, 1,  0, .20f, 800,.35f,3.2f,.06f,.00f,.05f,0}, {0,0,0,0, 0,0,1, 0}, {0,0,0,0,-2,0.35f}, 0.43f},
+ {"Tubo - Eco Largo",      "EDM",     {.20f,0,.08f, 3200,20,.12f, 1,  0, .35f, 360,.25f,1.6f,.22f,.00f,.20f,0}, {0,.15f,0,0, .40f,2,0, 0}, {0,0,0,0,-4,0.60f}, 0.29f},
+ {"Tubo - Dos Tubos",      "EDM",     {.30f,0,.10f, 3800,20,.20f, 2,  6, .30f, 480,.20f,2.2f,.12f,.00f,.10f,0}, {0,0,0,0, .30f,1,0, 0}, {0,0,0,0,-4,0.50f}, 0.50f},
 
  // con capa 3 (onda, octava, ancho, volumen): graves abajo, cuerpo al centro, brillo arriba y a los lados
  {"Deep - Catedral",       "HOUSE",   {0,0,.20f, 5000,20,.45f, 1,  0, .70f, 700,.12f,0.8f,.60f,.85f,.30f,0}, {0,.25f,.18f,0, .60f,3,1, 0}, {0.90f,1,0.90f,0.65f,-5,0.40f}},
